@@ -2,10 +2,13 @@
 device_profiles.json
 device_sim_numbers.json
 reconnect_state.json
+app_settings.json
 macros.json
 AGENTS.md
 
 # Generated media, logs & caches
+ca_certs/
+tools/
 screenshots/
 recordings/
 *.apk

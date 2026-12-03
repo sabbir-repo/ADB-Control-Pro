@@ -15,17 +15,20 @@
       <div class="brand">
         <div class="brand-logo">⚡</div>
         <div>
-          <div class="brand-title">ADB CONTROL PRO <span class="badge" style="vertical-align:middle;margin-left:4px;">v1.0.0</span></div>
+          <div class="brand-title">ADB CONTROL PRO <span class="badge"
+              style="vertical-align:middle;margin-left:4px;">v1.1.0</span></div>
           <div class="brand-sub">by Sabbir Ahmmed • github.com/sabbir-repo</div>
         </div>
       </div>
 
       <div class="hud-pills">
         <div class="pill"><span id="hud-dot" class="dot"></span><span id="hud-model">No Device</span></div>
-        <div class="pill pill-root" id="hud-root-pill" style="display:none;" onclick="checkRootStatus()" title="রুটেড ডিভাইস — স্ট্যাটাস দেখতে ক্লিক করুন">👑 ROOT</div>
+        <div class="pill pill-root" id="hud-root-pill" style="display:none;" onclick="checkRootStatus()"
+          title="রুটেড ডিভাইস — স্ট্যাটাস দেখতে ক্লিক করুন">👑 ROOT</div>
         <div class="pill" id="hud-bat-pill" style="display:none;">🔋 <span id="hud-bat">--%</span></div>
         <div class="pill" id="hud-conn-pill" style="display:none;">📶 <span id="hud-conn">--</span></div>
-        <div class="pill pill-copy" id="hud-phone-pill" style="display:none;" onclick="copyPrimaryPhone()" title="ক্লিক করে ফোন নম্বর কপি করুন">📱 <span id="hud-phone" class="mono">--</span> 📋</div>
+        <div class="pill pill-copy" id="hud-phone-pill" style="display:none;" onclick="copyPrimaryPhone()"
+          title="ক্লিক করে ফোন নম্বর কপি করুন">📱 <span id="hud-phone" class="mono">--</span> 📋</div>
         <div class="pill" id="hud-wd-pill" style="display:none;border-color:var(--accent);">🛡️ Auto-Reconnect</div>
       </div>
 
@@ -33,7 +36,8 @@
         <select id="device-select" style="min-width: 225px; max-width: 300px;" onchange="onSelectDevice()"></select>
         <button class="btn btn-sm" onclick="refreshDevices()" title="Refresh Devices">🔄</button>
         <button class="btn btn-accent btn-sm" onclick="oneClickUnlock()" title="Smart 1-Click Unlock">🔓 Unlock</button>
-        <button class="btn btn-blue btn-sm" onclick="startScrcpy('standard')" title="Quick Screen Mirror">🖥️ Mirror</button>
+        <button class="btn btn-blue btn-sm" onclick="startScrcpy('standard')" title="Quick Screen Mirror">🖥️
+          Mirror</button>
         <button class="btn btn-sm" onclick="toggleConsole()" title="Toggle Live Console">💻 Console</button>
       </div>
     </header>
@@ -44,35 +48,68 @@
       <aside class="sidebar">
         <nav class="nav-list">
           <div class="nav-label">CORE</div>
-          <button class="nav-btn active" data-page="remote" onclick="switchPage('remote', this)"><span class="nav-ico">🎮</span> Remote &amp; Controls</button>
-          <button class="nav-btn" data-page="connect" onclick="switchPage('connect', this)"><span class="nav-ico">📶</span> Connections</button>
+          <button class="nav-btn active" data-page="remote" onclick="switchPage('remote', this)"><span
+              class="nav-ico">🎮</span> Remote &amp; Controls</button>
+          <button class="nav-btn" data-page="connect" onclick="switchPage('connect', this)"><span
+              class="nav-ico">📶</span> Connections</button>
 
           <div class="nav-label">DISPLAY &amp; FILES</div>
-          <button class="nav-btn" data-page="scrcpy" onclick="switchPage('scrcpy', this)"><span class="nav-ico">🖥️</span> Screen &amp; Capture</button>
-          <button class="nav-btn" data-page="files" onclick="switchPage('files', this)"><span class="nav-ico">📁</span> File Explorer</button>
+          <button class="nav-btn" data-page="scrcpy" onclick="switchPage('scrcpy', this)"><span
+              class="nav-ico">🖥️</span> Screen &amp; Capture</button>
+          <button class="nav-btn" data-page="files" onclick="switchPage('files', this)"><span class="nav-ico">📁</span>
+            File Explorer</button>
 
           <div class="nav-label">MANAGEMENT</div>
-          <button class="nav-btn" data-page="apps" onclick="switchPage('apps', this)"><span class="nav-ico">📦</span> Apps &amp; Perms</button>
-          <button class="nav-btn" data-page="comms" onclick="switchPage('comms', this)"><span class="nav-ico">💬</span> Comms &amp; OTP</button>
+          <button class="nav-btn" data-page="apps" onclick="switchPage('apps', this)"><span class="nav-ico">📦</span>
+            Apps &amp; Perms</button>
+          <button class="nav-btn" data-page="comms" onclick="switchPage('comms', this)"><span class="nav-ico">💬</span>
+            Comms &amp; OTP</button>
 
           <div class="nav-label">AUTOMATION &amp; PRO</div>
-          <button class="nav-btn" data-page="macro" onclick="switchPage('macro', this)"><span class="nav-ico">🤖</span> Macro &amp; Inspector</button>
-          <button class="nav-btn" data-page="dev" onclick="switchPage('dev', this)"><span class="nav-ico">🔧</span> Monitor &amp; Dev</button>
+          <button class="nav-btn" data-page="macro" onclick="switchPage('macro', this)"><span class="nav-ico">🤖</span>
+            Macro &amp; Inspector</button>
+          <button class="nav-btn" data-page="dev" onclick="switchPage('dev', this)"><span class="nav-ico">🔧</span>
+            Monitor &amp; Dev</button>
         </nav>
+
+        <div class="sidebar-footer-nav">
+          <button class="nav-btn" data-page="settings" onclick="switchPage('settings', this)"><span
+              class="nav-ico">⚙️</span> Settings</button>
+        </div>
 
         <div class="theme-picker">
           <span class="muted" style="font-size:11px;font-weight:700;">THEME</span>
           <div class="theme-dots">
-            <div class="theme-dot active" data-theme="emerald" style="background:#10b981;color:#10b981;" onclick="setTheme('emerald', this)" title="Emerald Neon"></div>
-            <div class="theme-dot" data-theme="indigo" style="background:#818cf8;color:#818cf8;" onclick="setTheme('indigo', this)" title="Cyber Indigo"></div>
-            <div class="theme-dot" data-theme="cyan" style="background:#22d3ee;color:#22d3ee;" onclick="setTheme('cyan', this)" title="Ocean Cyan"></div>
-            <div class="theme-dot" data-theme="rose" style="background:#fb7185;color:#fb7185;" onclick="setTheme('rose', this)" title="Rose Pulse"></div>
+            <div class="theme-dot active" data-theme="emerald" style="background:#10b981;color:#10b981;"
+              onclick="setTheme('emerald', this)" title="Emerald Neon"></div>
+            <div class="theme-dot" data-theme="indigo" style="background:#818cf8;color:#818cf8;"
+              onclick="setTheme('indigo', this)" title="Cyber Indigo"></div>
+            <div class="theme-dot" data-theme="cyan" style="background:#22d3ee;color:#22d3ee;"
+              onclick="setTheme('cyan', this)" title="Ocean Cyan"></div>
+            <div class="theme-dot" data-theme="rose" style="background:#fb7185;color:#fb7185;"
+              onclick="setTheme('rose', this)" title="Rose Pulse"></div>
           </div>
         </div>
       </aside>
 
       <!-- CENTER CONTENT -->
       <main class="content-wrap">
+        <!-- AUTO-DETECT MISSING ADB / SCRCPY BANNER (Hidden when both tools are present) -->
+        <div id="tools-missing-banner" class="tools-banner">
+          <div class="row" style="gap:8px;">
+            <span style="font-size:16px;">⚠️</span>
+            <span id="tools-missing-msg" style="font-weight:600;">ADB বা scrcpy পাওয়া যায়নি — ১ ক্লিকে ইনস্টল
+              করুন।</span>
+          </div>
+          <div class="row" style="gap:6px;">
+            <button id="btn-banner-install" class="btn btn-accent btn-sm" onclick="installMissingFromBanner()">⬇️
+              Install Now</button>
+            <button class="btn btn-sm" onclick="openSettingsPage()">⚙️ Settings</button>
+            <button class="btn btn-sm"
+              onclick="document.getElementById('tools-missing-banner').classList.remove('open')"
+              title="Dismiss">✕</button>
+          </div>
+        </div>
 
         <!-- ══════════════════ 1. REMOTE & CONTROLS (DEFAULT HOME) ══════════════════ -->
         <section id="page-remote" class="page active">
@@ -103,7 +140,8 @@
               </div>
             </div>
             <div id="sim-cards" class="sim-grid">
-              <div class="muted">ডিভাইস কানেক্ট হলে SIM ও ফোন নম্বর এখানে দেখাবে — অথবা "🔄 Detect SIM" ক্লিক করুন।</div>
+              <div class="muted">ডিভাইস কানেক্ট হলে SIM ও ফোন নম্বর এখানে দেখাবে — অথবা "🔄 Detect SIM" ক্লিক করুন।
+              </div>
             </div>
           </div>
 
@@ -126,11 +164,13 @@
               <div class="divider"></div>
               <div class="sub-label">Type Text / Open URL / Exact Tap</div>
               <div class="row">
-                <input id="inp-text" class="grow" type="text" placeholder="Type text to send to phone..." onkeydown="if(event.key==='Enter')sendText()" />
+                <input id="inp-text" class="grow" type="text" placeholder="Type text to send to phone..."
+                  onkeydown="if(event.key==='Enter')sendText()" />
                 <button class="btn btn-accent" onclick="sendText()">⌨️ Send</button>
               </div>
               <div class="row">
-                <input id="inp-url" class="grow" type="text" placeholder="https://youtube.com" onkeydown="if(event.key==='Enter')openUrl()" />
+                <input id="inp-url" class="grow" type="text" placeholder="https://youtube.com"
+                  onkeydown="if(event.key==='Enter')openUrl()" />
                 <button class="btn btn-blue" onclick="openUrl()">🌐 Open URL</button>
               </div>
               <div class="row">
@@ -154,20 +194,26 @@
                 <button class="btn" onclick="sysToggle('bluetooth', false)">⚫ Bluetooth OFF</button>
                 <button class="btn btn-accent" onclick="sysToggle('location', true)">📍 Location ON</button>
                 <button class="btn" onclick="sysToggle('location', false)">🚫 Location OFF</button>
-                <button class="btn btn-blue" onclick="sysToggle('airplane', true)" title="Root / Android 11+">✈️ Airplane ON</button>
-                <button class="btn" onclick="sysToggle('airplane', false)" title="Root / Android 11+">🛬 Airplane OFF</button>
-                <button class="btn btn-accent" onclick="sysToggle('hotspot', true)" title="Root Required">📡 Hotspot ON</button>
+                <button class="btn btn-blue" onclick="sysToggle('airplane', true)" title="Root / Android 11+">✈️
+                  Airplane ON</button>
+                <button class="btn" onclick="sysToggle('airplane', false)" title="Root / Android 11+">🛬 Airplane
+                  OFF</button>
+                <button class="btn btn-accent" onclick="sysToggle('hotspot', true)" title="Root Required">📡 Hotspot
+                  ON</button>
                 <button class="btn" onclick="sysToggle('hotspot', false)" title="Root Required">📵 Hotspot OFF</button>
               </div>
-              <div class="muted" style="margin-top:6px;font-size:11.5px;">👑 রুটেড ফোনে Torch স্ক্রিন অন না করেই ০.১ সেকেন্ডে চলে, এবং Airplane/Hotspot সরাসরি কাজ করে।</div>
+              <div class="muted" style="margin-top:6px;font-size:11.5px;">👑 রুটেড ফোনে Torch স্ক্রিন অন না করেই ০.১
+                সেকেন্ডে চলে, এবং Airplane/Hotspot সরাসরি কাজ করে।</div>
 
               <div class="divider"></div>
               <div class="sub-label">Display Brightness &amp; Sleep Timeout</div>
               <div class="row">
                 <span class="muted">☀️ Brightness:</span>
-                <input id="bright-range" class="grow" type="range" min="0" max="255" value="140" oninput="document.getElementById('bright-val').textContent=this.value" />
+                <input id="bright-range" class="grow" type="range" min="0" max="255" value="140"
+                  oninput="document.getElementById('bright-val').textContent=this.value" />
                 <span id="bright-val" class="badge">140</span>
-                <button class="btn btn-accent btn-sm" onclick="sysToggle('brightness', parseInt(document.getElementById('bright-range').value))">Apply</button>
+                <button class="btn btn-accent btn-sm"
+                  onclick="sysToggle('brightness', parseInt(document.getElementById('bright-range').value))">Apply</button>
               </div>
               <div class="row" style="margin-top:10px;">
                 <span class="muted">⏱️ Timeout:</span>
@@ -180,7 +226,8 @@
                   <option value="600000">10 Minutes</option>
                   <option value="1800000">30 Minutes</option>
                 </select>
-                <button class="btn btn-blue btn-sm" onclick="sysToggle('timeout', parseInt(document.getElementById('timeout-sel').value))">Apply</button>
+                <button class="btn btn-blue btn-sm"
+                  onclick="sysToggle('timeout', parseInt(document.getElementById('timeout-sel').value))">Apply</button>
               </div>
             </div>
           </div>
@@ -191,7 +238,8 @@
           <div class="page-header">
             <div>
               <div class="page-title">📶 Connections, Watchdog &amp; Companion</div>
-              <div class="page-desc">Wi-Fi কানেকশন, Auto-Reconnect Watchdog, QR পেয়ারিং এবং Android Companion ম্যানেজমেন্ট</div>
+              <div class="page-desc">Wi-Fi কানেকশন, Auto-Reconnect Watchdog, QR পেয়ারিং এবং Android Companion
+                ম্যানেজমেন্ট</div>
             </div>
           </div>
 
@@ -201,14 +249,17 @@
               <span id="wd-status" class="badge">Idle</span>
             </div>
             <div class="row">
-              <button id="btn-watchdog" class="btn btn-accent" onclick="toggleWatchdog()">🛡️ Enable Auto-Reconnect</button>
+              <button id="btn-watchdog" class="btn btn-accent" onclick="toggleWatchdog()">🛡️ Enable
+                Auto-Reconnect</button>
               <button class="btn btn-blue" onclick="scanConnect5555()">🔍 Fast Scan Port 5555</button>
-              <label class="row" style="gap:5px;cursor:pointer;"><input id="wd-keepalive" type="checkbox" checked /> Keep-Alive Heartbeat (15s)</label>
+              <label class="row" style="gap:5px;cursor:pointer;"><input id="wd-keepalive" type="checkbox" checked />
+                Keep-Alive Heartbeat (15s)</label>
             </div>
             <div class="divider"></div>
             <div class="row">
               <button class="btn btn-accent" onclick="installCompanionApk()">📲 Install Companion APK (1-Click)</button>
-              <button class="btn btn-blue" onclick="setupCompanionPermissions()">🛠️ Optimize &amp; Whitelist Companion</button>
+              <button class="btn btn-blue" onclick="setupCompanionPermissions()">🛠️ Optimize &amp; Whitelist
+                Companion</button>
               <span class="muted">ফোন রিবুট বা Wi-Fi ড্রপ হলে অটো-হিল ও UDP Beacon এর জন্য</span>
             </div>
           </div>
@@ -219,7 +270,8 @@
               <div class="card-title">2. 🔗 Direct Connect, TCP/IP &amp; ADB Server</div>
               <div class="sub-label">Connect / Disconnect Target Wi-Fi Phone</div>
               <div class="row">
-                <input id="wifi-ip" class="grow mono" type="text" placeholder="192.168.0.105:5555" onkeydown="if(event.key==='Enter')connectWifi()" />
+                <input id="wifi-ip" class="grow mono" type="text" placeholder="192.168.0.105:5555"
+                  onkeydown="if(event.key==='Enter')connectWifi()" />
                 <button class="btn btn-accent" onclick="connectWifi()">🔗 Connect</button>
                 <button class="btn btn-danger" onclick="disconnectDevice()">🔌 Disconnect</button>
               </div>
@@ -249,7 +301,8 @@
               <div class="card-title">3. 📷 Wireless Debugging Pairing (Android 11+)</div>
               <div class="sub-label">Manual 6-Digit Code or Instant QR Scan</div>
               <div class="row">
-                <input id="pair-ip" class="grow mono" type="text" placeholder="Pairing IP:PORT (e.g. 192.168.0.105:41234)" />
+                <input id="pair-ip" class="grow mono" type="text"
+                  placeholder="Pairing IP:PORT (e.g. 192.168.0.105:41234)" />
                 <input id="pair-code" style="width:118px;" class="mono" type="text" placeholder="6-digit code" />
               </div>
               <div class="row" style="margin-top:8px;">
@@ -257,12 +310,14 @@
                 <button class="btn btn-blue" onclick="startQrPairing()">📷 Show QR Pairing</button>
               </div>
               <div id="qr-box" style="display:none; margin-top:12px; align-items:center; gap:14px;" class="row">
-                <img id="qr-img" style="width:155px;height:155px;border-radius:10px;background:#fff;padding:6px;" alt="ADB Pairing QR" />
+                <img id="qr-img" style="width:155px;height:155px;border-radius:10px;background:#fff;padding:6px;"
+                  alt="ADB Pairing QR" />
                 <div style="display:flex;flex-direction:column;gap:8px;">
                   <div style="font-weight:700;color:var(--accent);">📱 ফোনে স্ক্যান করুন:</div>
                   <div class="muted">Developer Options → Wireless Debugging → Pair device with QR code</div>
                   <div id="qr-status" class="badge">Waiting...</div>
-                  <button class="btn btn-danger btn-sm" style="width:fit-content;" onclick="stopQrPairing()">✕ Close QR</button>
+                  <button class="btn btn-danger btn-sm" style="width:fit-content;" onclick="stopQrPairing()">✕ Close
+                    QR</button>
                 </div>
               </div>
             </div>
@@ -274,9 +329,17 @@
           <div class="page-header">
             <div>
               <div class="page-title">🖥️ Screen Mirroring, Camera &amp; Capture</div>
-              <div class="page-desc">স্ক্রিন শেয়ারিং, Screen-Off স্টুডিও, ব্যাকগ্রাউন্ড ক্যামেরা, স্ক্রিনশট ও ভিডিও রেকর্ডিং</div>
+              <div class="page-desc">স্ক্রিন শেয়ারিং, Screen-Off স্টুডিও, ব্যাকগ্রাউন্ড ক্যামেরা, স্ক্রিনশট ও ভিডিও
+                রেকর্ডিং</div>
             </div>
-            <button class="btn btn-danger btn-sm" onclick="stopScrcpy()">🛑 Stop All scrcpy</button>
+            <div class="row" style="gap:8px;">
+              <label class="root-toggle"
+                title="টিক দেওয়া থাকলে মিরর চলাকালীন ফোনের ফিজিক্যাল টাচ কাজ করবে না — শুধু পিসি থেকে কন্ট্রোল হবে (Root প্রয়োজন)">
+                <input id="scrcpy-lock-touch" type="checkbox" />
+                🔒 Lock Phone Touch (Root)
+              </label>
+              <button class="btn btn-danger btn-sm" onclick="stopScrcpy()">🛑 Stop All scrcpy</button>
+            </div>
           </div>
 
           <div class="card">
@@ -286,7 +349,8 @@
               <button class="btn btn-accent" onclick="startScrcpy('standard')">▶️ Standard</button>
               <button class="btn btn-blue" onclick="startScrcpy('smooth')">⚡ Smooth 60fps</button>
               <button class="btn" onclick="startScrcpy('weak_wifi')">📶 Low-Signal (1M)</button>
-              <button class="btn btn-blue" onclick="startScrcpy('screen_off')">📴 Quick Screen-Off</button>
+              <button class="btn btn-blue" onclick="startScrcpy('screen_off')"
+                title="ফোন ও পিসি সম্পূর্ণ সাইলেন্ট রেখে Screen-Off মিরর">📴 Quick Screen-Off (Silent)</button>
               <button class="btn" onclick="startScrcpy('always_top')">📌 Always on Top</button>
               <button class="btn" onclick="startScrcpy('read_only')">👁️ Read-Only</button>
               <button class="btn" onclick="multiDeviceScrcpy()">📱📱 Multi-Device</button>
@@ -304,7 +368,9 @@
             <div class="divider"></div>
             <div class="sub-label">Custom scrcpy Args &amp; Preset Builder</div>
             <div class="row">
-              <input id="scrcpy-custom" class="grow mono" type="text" placeholder="Custom scrcpy args (e.g. -m 1024 --max-fps 60)" onkeydown="if(event.key==='Enter')startScrcpy('custom')" />
+              <input id="scrcpy-custom" class="grow mono" type="text"
+                placeholder="Custom scrcpy args (e.g. -m 1024 --max-fps 60)"
+                onkeydown="if(event.key==='Enter')startScrcpy('custom')" />
               <select id="scrcpy-preset" style="max-width:240px;" onchange="applyScrcpyPreset()">
                 <option value="">✨ Custom Presets...</option>
                 <option value="--audio-source=mic --no-video --audio-bit-rate=128K">🎙️ Mic Audio Only (Listen)</option>
@@ -329,7 +395,8 @@
           <div class="card">
             <div class="card-title">
               <span>2. 📴 Screen-Off Mirroring Studio (ফোনের স্ক্রিন বন্ধ রেখে কন্ট্রোল)</span>
-              <span id="soff-cmd-preview" class="badge mono">-S -m 720 --max-fps 30 -b 2M --no-audio -w</span>
+              <span id="soff-cmd-preview" class="badge mono">-S -m 720 --max-fps 30 -b 2M --no-audio -w [🔇 Phone+PC
+                Silent]</span>
             </div>
             <div class="field-grid">
               <div class="field">
@@ -369,10 +436,11 @@
               <div class="field">
                 <span class="field-lbl">Audio</span>
                 <select id="soff-audio" onchange="updateScreenOffPreview()">
-                  <option value="off" selected>🔇 Mute (No Audio)</option>
-                  <option value="64K">🔊 Audio Low (64K)</option>
-                  <option value="128K">🔊 Audio Normal (128K)</option>
-                  <option value="192K">🔊 Audio High (192K)</option>
+                  <option value="silent_all" selected>🔇 Total Silent (Phone + PC)</option>
+                  <option value="off">🔇 Mute PC Only (--no-audio)</option>
+                  <option value="64K">🔊 PC Audio Low (64K)</option>
+                  <option value="128K">🔊 PC Audio Normal (128K)</option>
+                  <option value="192K">🔊 PC Audio High (192K)</option>
                 </select>
               </div>
               <div class="field">
@@ -384,11 +452,16 @@
               </div>
             </div>
             <div class="row" style="margin-top:10px;">
-              <label class="row" style="gap:5px;cursor:pointer;"><input id="soff-stay" type="checkbox" checked onchange="updateScreenOffPreview()" /> Stay Awake (-w)</label>
-              <label class="row" style="gap:5px;cursor:pointer;"><input id="soff-lock" type="checkbox" onchange="updateScreenOffPreview()" /> Lock on Close</label>
-              <label class="row" style="gap:5px;cursor:pointer;"><input id="soff-top" type="checkbox" onchange="updateScreenOffPreview()" /> Always on Top</label>
-              <label class="row" style="gap:5px;cursor:pointer;"><input id="soff-ro" type="checkbox" onchange="updateScreenOffPreview()" /> Read-Only</label>
-              <button class="btn btn-accent" style="margin-left:auto;" onclick="launchScreenOffMirror()">📴 Launch Screen-Off Mirror</button>
+              <label class="row" style="gap:5px;cursor:pointer;"><input id="soff-stay" type="checkbox" checked
+                  onchange="updateScreenOffPreview()" /> Stay Awake (-w)</label>
+              <label class="row" style="gap:5px;cursor:pointer;"><input id="soff-lock" type="checkbox"
+                  onchange="updateScreenOffPreview()" /> Lock on Close</label>
+              <label class="row" style="gap:5px;cursor:pointer;"><input id="soff-top" type="checkbox"
+                  onchange="updateScreenOffPreview()" /> Always on Top</label>
+              <label class="row" style="gap:5px;cursor:pointer;"><input id="soff-ro" type="checkbox"
+                  onchange="updateScreenOffPreview()" /> Read-Only</label>
+              <button class="btn btn-accent" style="margin-left:auto;" onclick="launchScreenOffMirror()">📴 Launch
+                Screen-Off Mirror</button>
             </div>
           </div>
 
@@ -414,7 +487,8 @@
             <div class="card">
               <div class="card-title">4. 🖥️ Virtual Display Mode (App-in-Window)</div>
               <div class="row">
-                <input id="vd-pkg" class="grow mono" type="text" value="com.android.chrome" placeholder="Package name" />
+                <input id="vd-pkg" class="grow mono" type="text" value="com.android.chrome"
+                  placeholder="Package name" />
                 <select id="vd-size">
                   <option value="Auto">Auto Size</option>
                   <option value="1280x720/240">1280x720/240</option>
@@ -440,7 +514,8 @@
             <div class="row" style="gap:6px;">
               <button class="btn btn-sm" onclick="syncFolder('pull')">⬇️ Backup Folder</button>
               <button class="btn btn-sm" onclick="syncFolder('push')">⬆️ Sync PC→Phone</button>
-              <button id="btn-autosync" class="btn btn-blue btn-sm" onclick="toggleAutoSync()">👁️ Auto-Sync Watch</button>
+              <button id="btn-autosync" class="btn btn-blue btn-sm" onclick="toggleAutoSync()">👁️ Auto-Sync
+                Watch</button>
             </div>
           </div>
 
@@ -464,7 +539,9 @@
                   <button class="btn btn-danger btn-sm" onclick="cancelTransfer()">✕ Cancel</button>
                 </div>
               </div>
-              <div class="xfer-track"><div id="xfer-fill" class="xfer-fill"></div></div>
+              <div class="xfer-track">
+                <div id="xfer-fill" class="xfer-fill"></div>
+              </div>
             </div>
 
             <div class="row">
@@ -480,37 +557,114 @@
               <button class="btn btn-sm" onclick="explorerGo('/data/data')">🗄️ /data/data</button>
               <button class="btn btn-sm" onclick="explorerGo('/system')">⚙️ /system</button>
               <button class="btn btn-sm" onclick="explorerGo('/data/app')">📦 /data/app</button>
-              <button class="btn btn-sm" onclick="explorerGo('/data/misc/apexdata/com.android.wifi')">📶 Wi-Fi Config</button>
+              <button class="btn btn-sm" onclick="explorerGo('/data/misc/apexdata/com.android.wifi')">📶 Wi-Fi
+                Config</button>
             </div>
             <div class="row">
-              <button class="btn btn-sm" onclick="explorerUp()">⬆️ Up</button>
-              <input id="exp-path" class="grow mono" type="text" value="/sdcard" onkeydown="if(event.key==='Enter')explorerGo(this.value)" />
-              <button class="btn btn-blue btn-sm" onclick="explorerGo(document.getElementById('exp-path').value)">🔄 Open</button>
-              <input id="exp-filter" style="width:165px;" type="text" placeholder="🔍 Filter files..." oninput="renderExplorer()" />
+              <button id="btn-exp-back" class="btn btn-sm" onclick="explorerBack()" title="Back" disabled>◀</button>
+              <button id="btn-exp-fwd" class="btn btn-sm" onclick="explorerForward()" title="Forward"
+                disabled>▶</button>
+              <button class="btn btn-sm" onclick="explorerUp()" title="Parent Folder (Backspace)">⬆️ Up</button>
+              <input id="exp-path" class="grow mono" type="text" value="/sdcard"
+                onkeydown="if(event.key==='Enter')explorerGo(this.value)" />
+              <button class="btn btn-blue btn-sm" onclick="explorerGo(document.getElementById('exp-path').value)">🔄
+                Open</button>
+              <select id="exp-sort" style="width:152px;" onchange="renderExplorer()" title="Sort Files">
+                <option value="latest" selected>🕒 Latest First</option>
+                <option value="oldest">🕒 Oldest First</option>
+                <option value="name_asc">🔤 Name (A → Z)</option>
+                <option value="name_desc">🔤 Name (Z → A)</option>
+                <option value="size_desc">📦 Largest First</option>
+                <option value="size_asc">📦 Smallest First</option>
+              </select>
+              <input id="exp-filter" style="width:155px;" type="text" placeholder="🔍 Filter..."
+                oninput="renderExplorer()" />
             </div>
-            <div class="table-box" style="margin-top:10px; max-height:360px;">
+            <div class="row" style="justify-content:space-between; margin-top:6px;">
+              <div id="exp-breadcrumbs" class="exp-crumbs"></div>
+              <div id="exp-clip-bar" class="row" style="display:none; gap:6px;">
+                <span id="exp-clip-badge" class="badge badge-warn">📋 Clipboard</span>
+                <button class="btn btn-accent btn-sm" onclick="explorerPaste()" title="Paste Here (Ctrl+V)">📋 Paste Here</button>
+                <button class="btn btn-sm" onclick="explorerClearClipboard()" title="Clear Clipboard">✕</button>
+              </div>
+            </div>
+
+            <!-- Collapsible Deep Global Search Drawer (Hidden until clicked!) -->
+            <div id="exp-search-drawer" class="search-drawer">
+              <div class="row">
+                <input id="exp-search-q" class="grow" type="text" placeholder="🔎 পুরো ফোনে ফাইলের নাম লিখুন (যেমন: invoice, .pdf, IMG_2026)..." onkeydown="if(event.key==='Enter')runDeepSearch()" />
+                <select id="exp-search-scope" style="width:142px;">
+                  <option value="sdcard" selected>📱 All /sdcard</option>
+                  <option value="current">📂 Current Folder</option>
+                  <option value="root">👑 Entire Phone (/)</option>
+                </select>
+                <select id="exp-search-type" style="width:128px;">
+                  <option value="all" selected>All Types</option>
+                  <option value="image">🖼️ Images</option>
+                  <option value="video">🎬 Videos</option>
+                  <option value="audio">🎵 Audio</option>
+                  <option value="doc">📄 Docs/ZIP</option>
+                  <option value="apk">📦 APKs</option>
+                </select>
+                <button class="btn btn-accent btn-sm" onclick="runDeepSearch()">🔍 Search</button>
+                <button class="btn btn-sm" onclick="toggleDeepSearch(false)" title="Close Search">✕</button>
+              </div>
+              <div id="exp-search-meta" class="muted" style="font-size:11.5px;">সার্চ কীওয়ার্ড অথবা File Type দিয়ে পুরো ফোনে খুঁজুন।</div>
+              <div id="exp-search-results-wrap" class="table-box" style="display:none; max-height:210px;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>File Name</th>
+                      <th>Folder Path</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="exp-search-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Dynamic Contextual Action Bar (Glides in ONLY when 1+ items are selected!) -->
+            <div id="exp-sel-bar" class="dyn-bar">
+              <span id="exp-sel-badge" class="badge">0 selected</span>
+              <button class="btn btn-accent btn-sm" onclick="explorerDownload()">⬇️ Download</button>
+              <button class="btn btn-blue btn-sm" onclick="openBeamModal()" title="অন্য কানেক্টেড ফোনে সরাসরি পাঠান">⚡ Beam to Phone</button>
+              <button class="btn btn-sm" onclick="explorerCopy()" title="Copy (Ctrl+C)">📄 Copy</button>
+              <button class="btn btn-sm" onclick="explorerCut()" title="Cut (Ctrl+X)">✂️ Cut</button>
+              <button id="btn-sel-rename" class="btn btn-sm" onclick="explorerRename()" title="Rename (F2)">✏️ Rename</button>
+              <button id="btn-sel-preview" class="btn btn-sm" onclick="explorerPreview()">🖼️ Preview</button>
+              <button id="btn-sel-info" class="btn btn-sm" onclick="explorerProperties()">ℹ️ Info</button>
+              <button class="btn btn-danger btn-sm" style="margin-left:auto;" onclick="explorerDelete()" title="Delete (Del)">🗑️ Delete</button>
+              <button class="btn btn-sm" onclick="explorerClearSelection()" title="Clear Selection">✕</button>
+            </div>
+
+            <div class="table-box" style="margin-top:8px; max-height:360px;">
               <table>
                 <thead>
                   <tr>
-                    <th>Name (Ctrl/Shift-Click multi-select • Hover image to preview)</th>
-                    <th>Size</th>
-                    <th>Modified</th>
+                    <th class="sortable" onclick="toggleExpSort('name')">Name <span id="sort-ico-name"></span> <span
+                        class="muted" style="font-weight:500;">(Click / Ctrl+Click / Right-Click)</span></th>
+                    <th class="sortable" onclick="toggleExpSort('size')">Size <span id="sort-ico-size"></span></th>
+                    <th class="sortable" onclick="toggleExpSort('modified')">Modified <span
+                        id="sort-ico-modified">▼</span></th>
                   </tr>
                 </thead>
                 <tbody id="exp-tbody"></tbody>
               </table>
             </div>
+            <!-- Clean Minimal Primary Toolbar -->
             <div class="row" style="margin-top:10px;">
-              <button class="btn btn-sm" onclick="explorerSelectAll()">☑️ Select All</button>
-              <button class="btn btn-accent btn-sm" onclick="explorerDownload()">⬇️ Download</button>
+              <button class="btn btn-sm" onclick="explorerSelectAll()" title="Ctrl+A">☑️ Select All</button>
               <button class="btn btn-blue btn-sm" onclick="explorerUpload()">⬆️ Upload Here</button>
-              <button class="btn btn-sm" onclick="explorerPreview()">🖼️ Preview</button>
               <button class="btn btn-sm" onclick="explorerNewFolder()">➕ New Folder</button>
-              <button class="btn btn-sm" onclick="explorerRename()">✏️ Rename</button>
-              <button class="btn btn-danger btn-sm" style="margin-left:auto;" onclick="explorerDelete()">🗑️ Delete</button>
+              <button class="btn btn-sm" onclick="explorerNewFile()">📝 New File</button>
+              <button id="btn-deep-search" class="btn btn-sm" onclick="toggleDeepSearch()">🔎 Deep Search</button>
+              <button id="btn-exp-paste" class="btn btn-accent btn-sm" style="display:none;" onclick="explorerPaste()" title="Paste Here (Ctrl+V)">📋 Paste</button>
+              <span class="muted" style="margin-left:auto; font-size:11.5px;">টিপস: ফাইল সিলেক্ট করলে অ্যাকশন বার ওপরে দেখাবে</span>
             </div>
             <div id="drop-zone" class="drop-zone">
-              📥 ফাইল বা <strong>.apk</strong> এখানে Drag &amp; Drop করুন — <code>.apk</code> অটো ইনস্টল হবে, বাকি ফাইল বর্তমান ফোল্ডারে আপলোড হবে
+              📥 ফাইল বা <strong>.apk</strong> এখানে Drag &amp; Drop করুন — <code>.apk</code> অটো ইনস্টল হবে, বাকি ফাইল
+              বর্তমান ফোল্ডারে আপলোড হবে
             </div>
           </div>
         </section>
@@ -520,7 +674,8 @@
           <div class="page-header">
             <div>
               <div class="page-title">📦 Apps &amp; Runtime Permissions</div>
-              <div class="page-desc">অ্যাপ লঞ্চ, APK ইনস্টল/ব্যাকআপ, ডেটা ক্লিয়ার, আনইনস্টল এবং পারমিশন ম্যানেজমেন্ট</div>
+              <div class="page-desc">অ্যাপ লঞ্চ, APK ইনস্টল/ব্যাকআপ, ডেটা ক্লিয়ার, আনইনস্টল এবং পারমিশন ম্যানেজমেন্ট
+              </div>
             </div>
             <div class="row" style="gap:6px;">
               <button class="btn btn-accent btn-sm" onclick="installApk()">📲 Install APK...</button>
@@ -540,13 +695,20 @@
                 <option value="system">⚙️ System / Bloatware</option>
                 <option value="disabled">❄️ Frozen / Disabled Apps</option>
               </select>
-              <input id="app-filter" class="grow" type="text" placeholder="🔍 Search app name or package..." oninput="renderApps()" />
+              <input id="app-filter" class="grow" type="text" placeholder="🔍 Search app name or package..."
+                oninput="renderApps()" />
               <button class="btn btn-blue" onclick="loadApps()">🔄 Load Apps</button>
               <button class="btn" onclick="currentActivity()">🎯 Current Activity</button>
             </div>
             <div class="table-box" style="margin-top:10px; max-height:310px;">
               <table>
-                <thead><tr><th>App Name</th><th>Package Name</th><th>Status</th></tr></thead>
+                <thead>
+                  <tr>
+                    <th>App Name</th>
+                    <th>Package Name</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
                 <tbody id="apps-tbody"></tbody>
               </table>
             </div>
@@ -558,8 +720,10 @@
               <input id="sel-pkg" class="grow mono" type="text" placeholder="com.whatsapp" />
               <button class="btn btn-accent" onclick="appAction('launch')">▶️ Launch</button>
               <button class="btn" onclick="appAction('stop')">🛑 Stop</button>
-              <button class="btn btn-blue" onclick="freezeApp(true)" title="অ্যাপ ফ্রিজ / ডিসেবল করুন (RAM বাঁচাবে)">❄️ Freeze</button>
-              <button class="btn btn-accent" onclick="freezeApp(false)" title="ফ্রিজ করা অ্যাপ আবার চালু করুন">🔥 Unfreeze</button>
+              <button class="btn btn-blue" onclick="freezeApp(true)" title="অ্যাপ ফ্রিজ / ডিসেবল করুন (RAM বাঁচাবে)">❄️
+                Freeze</button>
+              <button class="btn btn-accent" onclick="freezeApp(false)" title="ফ্রিজ করা অ্যাপ আবার চালু করুন">🔥
+                Unfreeze</button>
               <button class="btn btn-blue" onclick="packageInfo()">ℹ️ Info</button>
               <button class="btn btn-blue" onclick="backupApk()">💾 Backup APK</button>
               <button class="btn" onclick="appAction('clear')">🧹 Clear</button>
@@ -603,13 +767,20 @@
                 <span>🔔 Live Phone Notifications</span>
                 <div class="row">
                   <button class="btn btn-accent btn-sm" onclick="loadNotifications()">🔄 Refresh</button>
-                  <button class="btn btn-sm" onclick="runShellDirect('cmd statusbar expand-notifications')">📂 Shade</button>
+                  <button class="btn btn-sm" onclick="runShellDirect('cmd statusbar expand-notifications')">📂
+                    Shade</button>
                   <button class="btn btn-sm" onclick="runShellDirect('cmd statusbar collapse')">🔼 Collapse</button>
                 </div>
               </div>
               <div class="table-box" style="max-height:460px;">
                 <table>
-                  <thead><tr><th>App</th><th>Title</th><th>Message (Click to copy)</th></tr></thead>
+                  <thead>
+                    <tr>
+                      <th>App</th>
+                      <th>Title</th>
+                      <th>Message (Click to copy)</th>
+                    </tr>
+                  </thead>
                   <tbody id="notif-tbody"></tbody>
                 </table>
               </div>
@@ -624,7 +795,14 @@
               </div>
               <div class="table-box" style="max-height:460px;">
                 <table>
-                  <thead><tr><th>Sender</th><th>OTP (Click row to copy)</th><th>Message</th><th>Time</th></tr></thead>
+                  <thead>
+                    <tr>
+                      <th>Sender</th>
+                      <th>OTP (Click row to copy)</th>
+                      <th>Message</th>
+                      <th>Time</th>
+                    </tr>
+                  </thead>
                   <tbody id="sms-tbody"></tbody>
                 </table>
               </div>
@@ -639,7 +817,8 @@
               </div>
               <div id="comms-sim-strip" class="row" style="margin-bottom:8px; display:none;"></div>
               <div class="row">
-                <input id="dial-num" class="grow mono" type="text" placeholder="017XXXXXXXX" onkeydown="if(event.key==='Enter')dialNumber()" />
+                <input id="dial-num" class="grow mono" type="text" placeholder="017XXXXXXXX"
+                  onkeydown="if(event.key==='Enter')dialNumber()" />
                 <button class="btn btn-accent" onclick="dialNumber()">📞 Dial</button>
                 <button class="btn btn-blue" onclick="callAction('answer')">📲 Answer</button>
                 <button class="btn btn-danger" onclick="callAction('end')">📵 End Call</button>
@@ -652,7 +831,15 @@
               </div>
               <div class="table-box" style="max-height:360px;">
                 <table>
-                  <thead><tr><th>Number</th><th>Name</th><th>Type</th><th>Duration</th><th>Time</th></tr></thead>
+                  <thead>
+                    <tr>
+                      <th>Number</th>
+                      <th>Name</th>
+                      <th>Type</th>
+                      <th>Duration</th>
+                      <th>Time</th>
+                    </tr>
+                  </thead>
                   <tbody id="calls-tbody"></tbody>
                 </table>
               </div>
@@ -667,7 +854,8 @@
               <div class="page-title">🤖 Automation Studio — Macro, Recorder &amp; UI Inspector</div>
               <div class="page-desc">ফোনের অ্যাকশন রেকর্ড, ভিজ্যুয়াল বাটন পিকার এবং ১-ক্লিক লুপ অটোমেশন</div>
             </div>
-            <span id="rec-badge" class="pill" style="display:none;"><span class="dot rec"></span><span id="rec-badge-txt">REC</span></span>
+            <span id="rec-badge" class="pill" style="display:none;"><span class="dot rec"></span><span
+                id="rec-badge-txt">REC</span></span>
           </div>
 
           <div class="card">
@@ -678,12 +866,15 @@
                 <option value="smart">🧠 Smart Element Mode (UI Text / Button Auto-Detect)</option>
                 <option value="direct">🎯 Direct Page / Activity Mode (No Touch / Swipe)</option>
               </select>
-              <label class="row" style="gap:5px;cursor:pointer;"><input id="rec-waits" type="checkbox" checked /> Auto Wait</label>
-              <label class="row" style="gap:5px;cursor:pointer;"><input id="rec-apps" type="checkbox" checked /> Track Apps</label>
+              <label class="row" style="gap:5px;cursor:pointer;"><input id="rec-waits" type="checkbox" checked /> Auto
+                Wait</label>
+              <label class="row" style="gap:5px;cursor:pointer;"><input id="rec-apps" type="checkbox" checked /> Track
+                Apps</label>
             </div>
             <div class="row">
               <button id="btn-rec" class="btn btn-danger" onclick="toggleRecording()">🔴 Start Recording</button>
-              <button id="btn-rec-pause" class="btn btn-blue" onclick="togglePauseRecording()" disabled>⏸️ Pause</button>
+              <button id="btn-rec-pause" class="btn btn-blue" onclick="togglePauseRecording()" disabled>⏸️
+                Pause</button>
               <button class="btn btn-accent" onclick="openUiInspector()">🎯 Visual UI Inspector</button>
               <button class="btn" onclick="clearMacroSteps()">🧹 Clear Steps</button>
               <span id="rec-status" class="muted">Idle — হাতে ফোন নিয়ে কাজ রেকর্ড করুন।</span>
@@ -707,7 +898,15 @@
             </div>
             <div class="table-box" style="margin-top:10px; max-height:270px;">
               <table>
-                <thead><tr><th>#</th><th>Action</th><th>Argument</th><th>Details / Element</th><th>Move / Del</th></tr></thead>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Action</th>
+                    <th>Argument</th>
+                    <th>Details / Element</th>
+                    <th>Move / Del</th>
+                  </tr>
+                </thead>
                 <tbody id="macro-tbody"></tbody>
               </table>
             </div>
@@ -727,7 +926,8 @@
                 <option value="home">home</option>
                 <option value="back">back</option>
               </select>
-              <input id="step-arg" class="grow mono" type="text" placeholder="e.g. 540,1200 | Next | com.android.chrome" onkeydown="if(event.key==='Enter')addMacroStep()" />
+              <input id="step-arg" class="grow mono" type="text" placeholder="e.g. 540,1200 | Next | com.android.chrome"
+                onkeydown="if(event.key==='Enter')addMacroStep()" />
               <button class="btn btn-blue" onclick="addMacroStep()">➕ Add Step</button>
             </div>
           </div>
@@ -743,6 +943,8 @@
             <div class="subtabs">
               <button class="subtab-btn active" onclick="switchDevTab('monitor', this)">🔋 Health &amp; Monitor</button>
               <button class="subtab-btn" onclick="switchDevTab('shell', this)">💻 Shell &amp; Logcat</button>
+              <button class="subtab-btn" onclick="switchDevTab('ports', this)">🌐 Ports (Fwd/Rev)</button>
+              <button class="subtab-btn" onclick="switchDevTab('netcap', this)">🕵️ App Capture</button>
               <button class="subtab-btn" onclick="switchDevTab('profiles', this)">🔑 Unlock Profiles</button>
             </div>
           </div>
@@ -755,16 +957,23 @@
                 <div class="row" style="gap:6px;">
                   <span id="bat-status-badge" class="badge">Idle</span>
                   <button class="btn btn-sm" onclick="refreshBatteryDetail()">🔄 Read Now</button>
-                  <button id="btn-bat-graph" class="btn btn-accent btn-sm" onclick="toggleBatteryGraph()">▶️ Live Graph</button>
+                  <button id="btn-bat-graph" class="btn btn-accent btn-sm" onclick="toggleBatteryGraph()">▶️ Live
+                    Graph</button>
                 </div>
               </div>
               <div class="stat-grid">
-                <div class="stat-tile"><span class="stat-lbl">Level</span><span id="bat-v-lvl" class="stat-val">--%</span></div>
-                <div class="stat-tile"><span class="stat-lbl">Power</span><span id="bat-v-watt" class="stat-val">-- W</span></div>
-                <div class="stat-tile"><span class="stat-lbl">Current</span><span id="bat-v-ma" class="stat-val">-- mA</span></div>
-                <div class="stat-tile"><span class="stat-lbl">Voltage</span><span id="bat-v-volt" class="stat-val">-- V</span></div>
-                <div class="stat-tile"><span class="stat-lbl">Temp</span><span id="bat-v-temp" class="stat-val">-- °C</span></div>
-                <div class="stat-tile"><span class="stat-lbl">Health</span><span id="bat-v-health" class="stat-val">--</span></div>
+                <div class="stat-tile"><span class="stat-lbl">Level</span><span id="bat-v-lvl"
+                    class="stat-val">--%</span></div>
+                <div class="stat-tile"><span class="stat-lbl">Power</span><span id="bat-v-watt" class="stat-val">--
+                    W</span></div>
+                <div class="stat-tile"><span class="stat-lbl">Current</span><span id="bat-v-ma" class="stat-val">--
+                    mA</span></div>
+                <div class="stat-tile"><span class="stat-lbl">Voltage</span><span id="bat-v-volt" class="stat-val">--
+                    V</span></div>
+                <div class="stat-tile"><span class="stat-lbl">Temp</span><span id="bat-v-temp" class="stat-val">--
+                    °C</span></div>
+                <div class="stat-tile"><span class="stat-lbl">Health</span><span id="bat-v-health"
+                    class="stat-val">--</span></div>
               </div>
               <div class="bat-graph-wrap">
                 <div class="bat-legend">
@@ -780,7 +989,8 @@
             <div class="card">
               <div class="card-title">
                 <span>📊 System Diagnostics &amp; Live Performance Monitor</span>
-                <button id="btn-live-perf" class="btn btn-accent btn-sm" onclick="toggleLivePerf()">▶️ Start Live Monitor</button>
+                <button id="btn-live-perf" class="btn btn-accent btn-sm" onclick="toggleLivePerf()">▶️ Start Live
+                  Monitor</button>
               </div>
               <div class="grid-4">
                 <button class="btn btn-accent" onclick="runMonitor('battery')">🔋 Battery</button>
@@ -792,7 +1002,8 @@
                 <button class="btn" onclick="runMonitor('props')">📱 Device Props</button>
                 <button class="btn btn-blue" onclick="appsWithSize()">📦 Apps &amp; APK Paths</button>
               </div>
-              <pre id="monitor-out" class="mono" style="margin-top:10px;max-height:280px;overflow:auto;background:rgba(5,8,17,0.8);padding:12px;border-radius:10px;border:1px solid var(--border);user-select:text;">উপরের যেকোনো ডায়াগনস্টিক বাটনে ক্লিক করুন...</pre>
+              <pre id="monitor-out" class="mono"
+                style="margin-top:10px;max-height:280px;overflow:auto;background:rgba(5,8,17,0.8);padding:12px;border-radius:10px;border:1px solid var(--border);user-select:text;">উপরের যেকোনো ডায়াগনস্টিক বাটনে ক্লিক করুন...</pre>
             </div>
           </div>
 
@@ -810,7 +1021,8 @@
                 </div>
               </div>
               <div class="row">
-                <input id="shell-cmd" class="grow mono" type="text" value="getprop ro.product.model" onkeydown="if(event.key==='Enter')runShell()" />
+                <input id="shell-cmd" class="grow mono" type="text" value="getprop ro.product.model"
+                  onkeydown="if(event.key==='Enter')runShell()" />
                 <button class="btn btn-accent" onclick="runShell()">▶ Run Shell</button>
               </div>
             </div>
@@ -826,14 +1038,17 @@
                   <option value="Errors">Errors (*:E)</option>
                   <option value="Warnings">Warnings (*:W)</option>
                 </select>
-                <input id="log-kw" class="grow" type="text" placeholder="Keyword filter (optional)..." onkeydown="if(event.key==='Enter')fetchLogs()" />
+                <input id="log-kw" class="grow" type="text" placeholder="Keyword filter (optional)..."
+                  onkeydown="if(event.key==='Enter')fetchLogs()" />
                 <button class="btn btn-blue" onclick="fetchLogs()">📜 Fetch Logs</button>
               </div>
               <div class="divider"></div>
               <div class="sub-label">Real-Time Logcat Stream</div>
               <div class="row">
-                <input id="live-log-kw" class="grow" type="text" placeholder="Live Logcat keyword filter (optional)..." />
-                <button id="btn-live-logcat" class="btn btn-accent" onclick="toggleLiveLogcat()">▶️ Start Live Logcat</button>
+                <input id="live-log-kw" class="grow" type="text"
+                  placeholder="Live Logcat keyword filter (optional)..." />
+                <button id="btn-live-logcat" class="btn btn-accent" onclick="toggleLiveLogcat()">▶️ Start Live
+                  Logcat</button>
               </div>
             </div>
 
@@ -843,6 +1058,189 @@
                 <span class="muted">Command Timeout (sec):</span>
                 <input id="adb-timeout" type="number" value="30" style="width:85px;" />
                 <button class="btn btn-blue" onclick="saveTimeout()">💾 Save Timeout</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Subtab 4: ADB Port Forward & Reverse Manager -->
+          <div id="dev-ports" style="display:none; flex-direction:column; gap:12px;">
+            <div class="card">
+              <div class="card-title">
+                <span>1. 🌐 Add Port Forward / Reverse Tunnel</span>
+                <div class="row" style="gap:6px;">
+                  <button class="btn btn-sm" onclick="loadPortRules(true)">🔄 Refresh</button>
+                  <button class="btn btn-danger btn-sm" onclick="clearPortRules()">🧹 Clear All</button>
+                </div>
+              </div>
+              <div class="row" style="align-items:flex-end;">
+                <div class="field" style="width:245px;">
+                  <span class="field-lbl">Direction</span>
+                  <select id="port-dir" onchange="syncPortDirectionUI()">
+                    <option value="reverse" selected>⬅️ Reverse (Phone → PC localhost)</option>
+                    <option value="forward">➡️ Forward (PC → Phone port)</option>
+                  </select>
+                </div>
+                <div class="field" style="width:150px;">
+                  <span id="port-local-lbl" class="field-lbl">📱 Phone Port</span>
+                  <input id="port-local" class="mono" type="text" value="8000" placeholder="Phone (e.g. 8000)"
+                    onkeydown="if(event.key==='Enter')addPortRule()" />
+                </div>
+                <span class="muted" style="padding-bottom:8px;font-weight:700;">→</span>
+                <div class="field" style="width:150px;">
+                  <span id="port-remote-lbl" class="field-lbl">💻 PC Port</span>
+                  <input id="port-remote" class="mono" type="text" value="8000" placeholder="PC (e.g. 8000)"
+                    onkeydown="if(event.key==='Enter')addPortRule()" />
+                </div>
+                <button class="btn btn-accent" onclick="addPortRule()">➕ Add Tunnel</button>
+              </div>
+              <div class="row" style="margin-top:10px;">
+                <span class="muted" style="font-size:11.5px;">Quick Dev Presets:</span>
+                <button class="chip-btn" onclick="applyPortPreset('reverse', 3000)">⚛️ React/Next :3000</button>
+                <button class="chip-btn" onclick="applyPortPreset('reverse', 5173)">⚡ Vite :5173</button>
+                <button class="chip-btn" onclick="applyPortPreset('reverse', 8000)">🐍 Django/FastAPI :8000</button>
+                <button class="chip-btn" onclick="applyPortPreset('reverse', 8080)">☕ API/Web :8080</button>
+                <button class="chip-btn" onclick="applyPortPreset('reverse', 8081)">📱 React Native :8081</button>
+              </div>
+              <div id="port-dir-hint" class="muted" style="margin-top:8px; font-size:11.5px;">
+                💡 <strong>Reverse:</strong> আগে PC-তে আপনার লোকাল সার্ভার (<code>127.0.0.1:PORT</code>) চালু রাখুন — তারপর ফোনের ব্রাউজারে <code>http://localhost:PORT</code> ওপেন করলে PC-র সার্ভার দেখাবে।
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">
+                <span>2. Active Port Tunnels</span>
+                <span id="ports-count" class="badge">0 rules</span>
+              </div>
+              <div class="table-box" style="max-height:310px;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Direction</th>
+                      <th>Route (Source → Target)</th>
+                      <th>Live Status</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ports-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Subtab 5: App Network Request Capture (HTTP/HTTPS Inspector) -->
+          <div id="dev-netcap" style="display:none; flex-direction:column; gap:12px;">
+            <div class="card">
+              <div class="card-title">
+                <span>1. 🕵️ App Network Request Capture (HTTP / HTTPS Inspector)</span>
+                <div class="row" style="gap:6px;">
+                  <span id="netcap-status-badge" class="badge">Idle</span>
+                  <span id="netcap-ca-badge" class="badge badge-warn">🔐 CA Checking...</span>
+                  <button class="btn btn-sm" onclick="refreshNetcapStatus(true)" title="স্ট্যাটাস রিফ্রেশ">🔄</button>
+                </div>
+              </div>
+
+              <div class="row" style="align-items:flex-end;">
+                <div class="field grow">
+                  <span class="field-lbl">🎯 Target App (Package Name — খালি রাখলে All Apps)</span>
+                  <div class="row" style="gap:6px;">
+                    <input id="netcap-app" class="grow mono" list="netcap-app-list" type="text"
+                      placeholder="All Apps — অথবা নির্দিষ্ট অ্যাপ লিখুন / লিস্ট থেকে বেছে নিন (যেমন: com.android.chrome)" />
+                    <datalist id="netcap-app-list"></datalist>
+                    <button class="btn btn-sm" onclick="loadNetcapApps(true)" title="ফোনের অ্যাপ লিস্ট লোড করুন">📱 Apps</button>
+                  </div>
+                </div>
+                <div class="field" style="width:95px;">
+                  <span class="field-lbl">Proxy Port</span>
+                  <input id="netcap-port" class="mono" type="number" value="8888" min="1024" max="65535" />
+                </div>
+                <button id="btn-netcap-toggle" class="btn btn-accent" onclick="toggleNetcapCapture()">▶️ Start Capture</button>
+                <button class="btn btn-blue" onclick="relaunchNetcapApp()" title="সিলেক্ট করা অ্যাপ রিস্টার্ট করে নতুন কানেকশন ক্যাপচার করুন">🔄 Relaunch App</button>
+              </div>
+
+              <div class="row" style="margin-top:9px; gap:14px;">
+                <label class="root-toggle" title="শুধুমাত্র সিলেক্ট করা ১টি অ্যাপের ট্র্যাফিক ক্যাপচার করবে (iptables UID) — বাকি অ্যাপগুলো আনটাচড থাকবে">
+                  <input id="netcap-root-uid" type="checkbox" />
+                  👑 Root Per-App Filter (UID Only)
+                </label>
+                <label class="toggle-switch" title="HTTPS রিকোয়েস্টের পুরো URL, Headers ও JSON Body দেখতে অন রাখুন (অফ রাখলে শুধু Hostname/Tunnel দেখাবে)">
+                  <input id="netcap-decrypt" type="checkbox" checked />
+                  🔓 Decrypt HTTPS (MITM CA)
+                </label>
+                <label class="toggle-switch" title="Root মোডে UDP 443 (QUIC/HTTP3) ব্লক করে স্ট্যান্ডার্ড TCP HTTPS-এ ফোর্স করবে">
+                  <input id="netcap-block-quic" type="checkbox" checked />
+                  ⚡ Force TCP (No QUIC)
+                </label>
+              </div>
+
+              <div class="row" style="margin-top:9px; padding-top:8px; border-top:1px solid var(--border); gap:6px;">
+                <span class="muted" style="font-size:11.5px;">🔐 HTTPS CA Certificate:</span>
+                <button class="btn btn-sm" onclick="installNetcapCa(true)" title="রিবুট ছাড়াই Android System Trust Store-এ ইনস্টল করবে (Root প্রয়োজন)">👑 Install System CA (Root)</button>
+                <button class="btn btn-sm" onclick="installNetcapCa(false)" title="ফোনের Download ফোল্ডারে CA সার্টিফিকেট পাঠিয়ে Settings ওপেন করবে">📱 Push User CA</button>
+                <button id="btn-netcap-remove-ca" class="btn btn-danger btn-sm" style="display:none;" onclick="removeNetcapCa()" title="System CA ওভারলে আনমাউন্ট করুন">🗑️ Remove System CA</button>
+                <span class="muted" style="margin-left:auto; font-size:11.2px;">💡 ক্যাপচার চালু করে অ্যাপটি <strong>Relaunch App</strong> দিন।</span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">
+                <span>2. 📡 Captured Requests</span>
+                <div class="row" style="gap:6px;">
+                  <span id="netcap-count" class="badge">0 reqs</span>
+                  <button class="btn btn-sm" onclick="exportNetcapJson()">💾 Export JSON</button>
+                  <button class="btn btn-danger btn-sm" onclick="clearNetcapItems()">🧹 Clear</button>
+                </div>
+              </div>
+
+              <div class="row" style="margin-bottom:8px;">
+                <input id="netcap-filter" class="grow" type="text" placeholder="🔎 Host, endpoint, method বা status দিয়ে ফিল্টার করুন..." oninput="renderNetcapTable()" />
+                <div id="netcap-chips" class="row" style="gap:5px;">
+                  <button class="chip-btn active" onclick="setNetcapQuickFilter('all', this)">All</button>
+                  <button class="chip-btn" onclick="setNetcapQuickFilter('GET', this)">GET</button>
+                  <button class="chip-btn" onclick="setNetcapQuickFilter('POST', this)">POST</button>
+                  <button class="chip-btn" onclick="setNetcapQuickFilter('json', this)">JSON</button>
+                  <button class="chip-btn" onclick="setNetcapQuickFilter('err', this)">Errors</button>
+                </div>
+              </div>
+
+              <div class="table-box" style="max-height:270px;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th style="width:68px;">Time</th>
+                      <th style="width:78px;">Method</th>
+                      <th style="width:68px;">Status</th>
+                      <th>Host &amp; Endpoint</th>
+                      <th style="width:120px;">Type</th>
+                      <th style="width:76px;">Size</th>
+                      <th style="width:66px;">Latency</th>
+                    </tr>
+                  </thead>
+                  <tbody id="netcap-tbody">
+                    <tr><td colspan="7" class="muted" style="text-align:center;padding:16px;">ক্যাপচার চালু করে ফোনের অ্যাপ ব্যবহার করুন — লাইভ HTTP/HTTPS রিকোয়েস্ট এখানে দেখাবে।</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <!-- Dynamic Request / Response DevTools Viewer (Hidden until a row is clicked) -->
+              <div id="netcap-detail-panel" class="netcap-detail">
+                <div class="row" style="justify-content:space-between; gap:8px;">
+                  <div style="min-width:0; flex:1;">
+                    <div id="netcap-detail-title" class="mono" style="font-size:12.5px; font-weight:700; word-break:break-all;"></div>
+                    <div id="netcap-detail-meta" class="muted" style="font-size:11.2px; margin-top:2px;"></div>
+                  </div>
+                  <div class="row" style="gap:5px; flex-shrink:0;">
+                    <button class="btn btn-sm" onclick="copyNetcapUrl()">📋 URL</button>
+                    <button class="btn btn-blue btn-sm" onclick="copyNetcapCurl()">💻 Copy cURL</button>
+                    <button class="btn btn-sm" onclick="closeNetcapDetail()">✕</button>
+                  </div>
+                </div>
+                <div id="netcap-detail-tabs" class="row" style="gap:5px; margin-top:8px;">
+                  <button class="chip-btn active" data-ntab="res" onclick="switchNetcapDetailTab('res', this)">📥 Response Body</button>
+                  <button class="chip-btn" data-ntab="req" onclick="switchNetcapDetailTab('req', this)">📤 Request Body</button>
+                  <button class="chip-btn" data-ntab="hdr" onclick="switchNetcapDetailTab('hdr', this)">📋 Headers</button>
+                  <button class="chip-btn" data-ntab="curl" onclick="switchNetcapDetailTab('curl', this)">💻 cURL</button>
+                </div>
+                <pre id="netcap-detail-body" class="netcap-pre mono"></pre>
               </div>
             </div>
           </div>
@@ -863,7 +1261,8 @@
                 <select id="prof-proc" class="grow"></select>
               </div>
               <div class="row">
-                <input id="prof-val" class="grow" type="password" placeholder="PIN / Password / Pattern (e.g. 1234 or 1-4-7-8-9)" />
+                <input id="prof-val" class="grow" type="password"
+                  placeholder="PIN / Password / Pattern (e.g. 1234 or 1-4-7-8-9)" />
                 <input id="prof-coords" style="width:140px;" type="text" value="auto" placeholder="Swipe coords" />
                 <button class="btn btn-accent" onclick="saveProfile()">💾 Save</button>
                 <button class="btn btn-blue" onclick="oneClickUnlock()">🔓 Test Unlock</button>
@@ -876,10 +1275,278 @@
               </div>
               <div class="table-box">
                 <table>
-                  <thead><tr><th>Device</th><th>Lock Type</th><th>Process</th><th>Action</th></tr></thead>
+                  <thead>
+                    <tr>
+                      <th>Device</th>
+                      <th>Lock Type</th>
+                      <th>Process</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
                   <tbody id="prof-tbody"></tbody>
                 </table>
               </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══════════════════ 9. APPLICATION SETTINGS & PREFERENCES ══════════════════ -->
+        <section id="page-settings" class="page">
+          <div class="page-header">
+            <div>
+              <div class="page-title">⚙️ Application Settings &amp; Preferences</div>
+              <div class="page-desc">থিম, ADB/Watchdog, Screen-Off ডিফল্ট, ফাইল এক্সপ্লোরার, পাথ ও ডেটা ম্যানেজমেন্ট
+                (অটো-সেভ `app_settings.json`)</div>
+            </div>
+            <div class="row" style="gap:6px;">
+              <button class="btn btn-sm" onclick="resetAppSettings()">🔄 Reset Defaults</button>
+              <button class="btn btn-accent btn-sm" onclick="saveAppSettings()">💾 Save All Settings</button>
+            </div>
+          </div>
+
+          <div class="split-2">
+            <!-- Card 1: Appearance & Workspace -->
+            <div class="card">
+              <div class="card-title">1. 🎨 Appearance &amp; Workspace</div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>Accent Theme</strong><span>অ্যাপের মূল রঙের থিম সিলেক্ট করুন</span>
+                </div>
+                <select id="set-theme" style="width:165px;">
+                  <option value="emerald">Emerald Neon</option>
+                  <option value="indigo">Cyber Indigo</option>
+                  <option value="cyan">Ocean Cyan</option>
+                  <option value="rose">Rose Pulse</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>Start Page on Launch</strong><span>অ্যাপ ওপেন হলে যে পেজটি প্রথমে
+                    দেখাবে</span></div>
+                <select id="set-start-page" style="width:165px;">
+                  <option value="remote">🎮 Remote &amp; Controls</option>
+                  <option value="connect">📶 Connections</option>
+                  <option value="scrcpy">🖥️ Screen &amp; Capture</option>
+                  <option value="files">📁 File Explorer</option>
+                  <option value="apps">📦 Apps &amp; Perms</option>
+                  <option value="comms">💬 Comms &amp; OTP</option>
+                  <option value="macro">🤖 Macro &amp; Inspector</option>
+                  <option value="dev">🔧 Monitor &amp; Dev</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>UI Compact Mode</strong><span>ছোট স্ক্রিনের জন্য কম্প্যাক্ট প্যাডিং ও
+                    রো স্পেসিং</span></div>
+                <label class="toggle-switch"><input id="set-compact" type="checkbox" /> Enable</label>
+              </div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>Show Live Console on Startup</strong><span>স্টার্টআপে ডানপাশের লাইভ
+                    কনসোল খোলা রাখবে</span></div>
+                <label class="toggle-switch"><input id="set-console-open" type="checkbox" checked /> Open</label>
+              </div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>Toast Duration (ms)</strong><span>নোটিফিকেশন টোস্ট কতক্ষণ দেখাবে
+                    (1000–10000)</span></div>
+                <input id="set-toast-ms" type="number" min="1000" max="10000" step="250" value="3000"
+                  style="width:105px;" />
+              </div>
+            </div>
+
+            <!-- Card 2: ADB Engine, Watchdog & Telemetry -->
+            <div class="card">
+              <div class="card-title">2. ⚡ ADB Engine, Watchdog &amp; Telemetry</div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>ADB Command Timeout (sec)</strong><span>শেল/কানেক্ট কমান্ডের সর্বোচ্চ
+                    অপেক্ষা সময়</span></div>
+                <input id="set-adb-timeout" type="number" min="5" max="300" value="30" style="width:105px;" />
+              </div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>HUD Telemetry Refresh (sec)</strong><span>ব্যাটারি, Wi-Fi RSSI ও
+                    ডিভাইস লিস্ট রিফ্রেশ বিরতি</span></div>
+                <select id="set-telemetry-sec" style="width:130px;">
+                  <option value="5">5 Seconds</option>
+                  <option value="8">8 Seconds</option>
+                  <option value="12" selected>12 Seconds</option>
+                  <option value="20">20 Seconds</option>
+                  <option value="30">30 Seconds</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>Default TCP/IP Wi-Fi Port</strong><span>USB → Wi-Fi এবং LAN স্ক্যানের
+                    ডিফল্ট পোর্ট</span></div>
+                <input id="set-tcpip-port" type="number" min="1024" max="65535" value="5555" style="width:105px;" />
+              </div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>Auto-Start Watchdog on Launch</strong><span>অ্যাপ চালু হলেই
+                    Auto-Reconnect চালু হবে</span></div>
+                <label class="toggle-switch"><input id="set-auto-wd" type="checkbox" checked /> Enable</label>
+              </div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>Watchdog Keep-Alive Heartbeat</strong><span>স্লিপ Wi-Fi ড্রপ ঠেকাতে
+                    পিং হার্টবিট</span></div>
+                <label class="toggle-switch"><input id="set-wd-keepalive" type="checkbox" checked /> Enable</label>
+              </div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>Auto-Detect SIM on Connect</strong><span>ফোন কানেক্ট/সুইচ হলে অটো SIM
+                    ও নম্বর লোড করবে</span></div>
+                <label class="toggle-switch"><input id="set-auto-sim" type="checkbox" checked /> Enable</label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 3: Screen-Off Mirroring & Capture Defaults -->
+          <div class="card">
+            <div class="card-title">3. 🖥️ Screen-Off Mirroring &amp; Capture Defaults</div>
+            <div class="field-grid">
+              <div class="field">
+                <span class="field-lbl">Default Resolution</span>
+                <select id="set-soff-res">
+                  <option value="360">360p (Ultra Low)</option>
+                  <option value="480">480p (Very Low)</option>
+                  <option value="720" selected>720p (Balanced)</option>
+                  <option value="1024">1024p (Smooth HD)</option>
+                  <option value="1080">1080p (Full HD)</option>
+                  <option value="1440">1440p (2K High)</option>
+                  <option value="orig">Original (Max Native)</option>
+                </select>
+              </div>
+              <div class="field">
+                <span class="field-lbl">Default FPS</span>
+                <select id="set-soff-fps">
+                  <option value="15">15 FPS</option>
+                  <option value="24">24 FPS</option>
+                  <option value="30" selected>30 FPS</option>
+                  <option value="60">60 FPS</option>
+                  <option value="90">90 FPS</option>
+                  <option value="120">120 FPS</option>
+                </select>
+              </div>
+              <div class="field">
+                <span class="field-lbl">Default Bitrate</span>
+                <select id="set-soff-bitrate">
+                  <option value="500K">500K</option>
+                  <option value="1M">1M</option>
+                  <option value="2M" selected>2M</option>
+                  <option value="4M">4M</option>
+                  <option value="8M">8M</option>
+                  <option value="16M">16M</option>
+                </select>
+              </div>
+              <div class="field">
+                <span class="field-lbl">Default Audio Mode</span>
+                <select id="set-soff-audio">
+                  <option value="silent_all" selected>🔇 Total Silent (Phone + PC)</option>
+                  <option value="off">🔇 Mute PC Only</option>
+                  <option value="64K">🔊 PC Audio 64K</option>
+                  <option value="128K">🔊 PC Audio 128K</option>
+                  <option value="192K">🔊 PC Audio 192K</option>
+                </select>
+              </div>
+              <div class="field">
+                <span class="field-lbl">Default Codec</span>
+                <select id="set-soff-codec">
+                  <option value="h264" selected>H.264</option>
+                  <option value="h265">H.265</option>
+                </select>
+              </div>
+            </div>
+            <div class="row" style="margin-top:10px;">
+              <label class="toggle-switch"><input id="set-soff-stay" type="checkbox" checked /> Stay Awake (-w)</label>
+              <label class="toggle-switch"><input id="set-soff-lock" type="checkbox" /> Lock on Close</label>
+              <label class="toggle-switch"><input id="set-soff-top" type="checkbox" /> Always on Top</label>
+              <label class="toggle-switch"><input id="set-soff-ro" type="checkbox" /> Read-Only</label>
+              <label class="toggle-switch" style="margin-left:auto;"><input id="set-shot-copy" type="checkbox"
+                  checked /> 📸 Auto-Copy Screenshot to Clipboard</label>
+            </div>
+            <div class="divider"></div>
+            <div class="row">
+              <span class="muted">Screenshots &amp; Recordings Folder:</span>
+              <input id="set-save-dir" class="grow mono" type="text" placeholder="(Default: App Folder)" />
+              <button class="btn btn-blue btn-sm" onclick="pickSaveDir()">📂 Browse...</button>
+              <button class="btn btn-sm" onclick="document.getElementById('set-save-dir').value=''">✕ Default</button>
+            </div>
+          </div>
+
+          <div class="split-2">
+            <!-- Card 4: File Explorer & Preview -->
+            <div class="card">
+              <div class="card-title">4. 📁 File Explorer &amp; Hover Preview</div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>Default Start Path</strong><span>File Explorer ওপেন করলে ডিফল্ট
+                    ফোল্ডার</span></div>
+                <input id="set-exp-home" class="mono" type="text" value="/sdcard" style="width:170px;" />
+              </div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>Hover Image Preview</strong><span>ইমেজের ওপর মাউস নিলে থাম্বনেইল
+                    প্রিভিউ দেখাবে</span></div>
+                <label class="toggle-switch"><input id="set-hover-on" type="checkbox" checked /> Enable</label>
+              </div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>Hover Preview Delay (ms)</strong><span>মাউস রাখার কত মিলিসেকেন্ড পর
+                    প্রিভিউ লোড হবে</span></div>
+                <input id="set-hover-delay" type="number" min="150" max="5000" step="50" value="1000"
+                  style="width:105px;" />
+              </div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>Hover Preview Max Size (MB)</strong><span>এর বড় ইমেজ হলে অটো-ডাউনলোড
+                    এড়িয়ে যাবে</span></div>
+                <input id="set-hover-maxmb" type="number" min="1" max="50" value="5" style="width:105px;" />
+              </div>
+              <div class="setting-row">
+                <div class="setting-label"><strong>Confirm Before Delete</strong><span>ফাইল ডিলিট করার আগে কনফার্মেশন
+                    পপআপ দেখাবে</span></div>
+                <label class="toggle-switch"><input id="set-confirm-del" type="checkbox" checked /> Enable</label>
+              </div>
+            </div>
+
+            <!-- Card 5: Binaries, Built-in Installer, Diagnostics & Data Management -->
+            <div class="card">
+              <div class="card-title">
+                <span>5. 🛠️ ADB &amp; scrcpy Auto-Installer, Paths &amp; Backup</span>
+                <button class="btn btn-sm" onclick="refreshToolsStatus()">🔄 Check</button>
+              </div>
+              <div class="tool-status-row">
+                <span id="tool-st-adb" class="badge">ADB: Checking...</span>
+                <span id="tool-st-scrcpy" class="badge">scrcpy: Checking...</span>
+              </div>
+              <div id="tool-inst-box" class="xfer-box">
+                <div class="row" style="justify-content:space-between;">
+                  <span id="tool-inst-label" style="font-weight:700;color:var(--accent);">⏳ Installing...</span>
+                  <div class="row" style="gap:8px;">
+                    <span id="tool-inst-meta" class="mono muted">0%</span>
+                    <button class="btn btn-danger btn-sm" onclick="cancelToolInstall()">✕ Cancel</button>
+                  </div>
+                </div>
+                <div class="xfer-track">
+                  <div id="tool-inst-fill" class="xfer-fill"></div>
+                </div>
+              </div>
+              <div class="row">
+                <button class="btn btn-accent btn-sm" onclick="startToolInstall('both')">⚡ Install Both</button>
+                <button class="btn btn-blue btn-sm" onclick="startToolInstall('adb')">⬇️ Install ADB</button>
+                <button class="btn btn-blue btn-sm" onclick="startToolInstall('scrcpy')">⬇️ Install scrcpy</button>
+                <button class="btn btn-sm" onclick="addToolsToPath()"
+                  title="Admin ছাড়াই Windows User PATH-এ যুক্ত করবে">🧭 Add to PATH</button>
+              </div>
+              <div class="divider"></div>
+              <div class="row">
+                <span class="muted" style="width:82px;">ADB Binary:</span>
+                <input id="set-adb-path" class="grow mono" type="text" value="adb"
+                  placeholder="adb (or full path to adb.exe)" />
+              </div>
+              <div class="row">
+                <span class="muted" style="width:82px;">scrcpy Path:</span>
+                <input id="set-scrcpy-path" class="grow mono" type="text" value="scrcpy"
+                  placeholder="scrcpy (or full path to scrcpy.exe)" />
+              </div>
+              <div class="divider"></div>
+              <div class="row">
+                <button class="btn btn-blue btn-sm" onclick="checkEnvSettings()">🔍 Check ADB &amp; scrcpy</button>
+                <button class="btn btn-sm" onclick="openDataFolder()">📂 Open Data Folder</button>
+                <button class="btn btn-sm" onclick="clearAppCaches()">🧹 Clear Cache</button>
+                <button class="btn btn-sm" onclick="exportSettings()">📤 Export</button>
+                <button class="btn btn-sm" onclick="importSettings()">📥 Import</button>
+              </div>
+              <pre id="set-env-out" class="mono muted"
+                style="margin-top:10px;max-height:115px;overflow:auto;background:rgba(5,8,17,0.75);padding:9px 10px;border-radius:9px;border:1px solid var(--border);user-select:text;">অ্যাপ থেকেই ১-ক্লিকে অফিশিয়াল Google ADB ও Genymobile scrcpy ডাউনলোড ও সেটআপ করা যাবে।</pre>
             </div>
           </div>
         </section>
@@ -891,7 +1558,8 @@
         <div class="console-head">
           <span>💻 Live Output Console</span>
           <div class="row" style="gap:4px;">
-            <button class="btn btn-sm" onclick="copyConsole()" title="Copy">📋</button>
+            <button class="btn btn-sm" onmousedown="event.preventDefault()" onclick="copyConsole()"
+              title="কপি">📋</button>
             <button class="btn btn-sm" onclick="saveConsole()" title="Save Log">💾</button>
             <button class="btn btn-sm" onclick="clearConsole()" title="Clear">🗑️</button>
           </div>
@@ -906,7 +1574,8 @@
     <div class="modal-box">
       <div class="row" style="width:100%; justify-content:space-between;">
         <span id="shot-title" style="font-weight:700;color:var(--accent);">📸 Screenshot Preview</span>
-        <button class="btn btn-sm btn-danger" onclick="document.getElementById('shot-modal').classList.remove('open')">✕ Close</button>
+        <button class="btn btn-sm btn-danger" onclick="document.getElementById('shot-modal').classList.remove('open')">✕
+          Close</button>
       </div>
       <img id="shot-img" alt="Screenshot" />
     </div>
@@ -916,7 +1585,8 @@
   <div id="insp-modal" class="modal-backdrop" onclick="if(event.target===this)closeUiInspector()">
     <div class="modal-box" style="max-width:94vw; align-items:stretch;">
       <div class="row" style="width:100%; justify-content:space-between;">
-        <span id="insp-title" style="font-weight:700;color:var(--accent);">🎯 Visual Live UI Inspector &amp; Click-to-Macro Picker</span>
+        <span id="insp-title" style="font-weight:700;color:var(--accent);">🎯 Visual Live UI Inspector &amp;
+          Click-to-Macro Picker</span>
         <div class="row" style="gap:6px;">
           <button class="btn btn-blue btn-sm" onclick="refreshUiInspector()">🔄 Refresh Screen</button>
           <button class="btn btn-sm btn-danger" onclick="closeUiInspector()">✕ Close</button>
@@ -933,6 +1603,101 @@
           <button class="btn btn-blue" onclick="inspectorAddMacro('smart')">🧠 Add Smart Tap to Macro</button>
           <button class="btn" onclick="inspectorAddMacro('coord')">📍 Add Exact (X,Y) Tap to Macro</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- FILE EXPLORER RIGHT-CLICK CONTEXT MENU -->
+  <div id="exp-ctx-menu" class="ctx-menu">
+    <button class="ctx-item" onclick="expCtxAction('open')"><span>📂 Open / Preview</span><span
+        class="ctx-key">Enter</span></button>
+    <button class="ctx-item" onclick="expCtxAction('edit')"><span>📝 View / Edit Text</span><span
+        class="ctx-key"></span></button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" onclick="expCtxAction('copy')"><span>📄 Copy</span><span
+        class="ctx-key">Ctrl+C</span></button>
+    <button class="ctx-item" onclick="expCtxAction('cut')"><span>✂️ Cut</span><span
+        class="ctx-key">Ctrl+X</span></button>
+    <button class="ctx-item" onclick="expCtxAction('paste')"><span>📋 Paste Here</span><span
+        class="ctx-key">Ctrl+V</span></button>
+    <button class="ctx-item" onclick="expCtxAction('duplicate')"><span>📑 Duplicate</span><span
+        class="ctx-key"></span></button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" onclick="expCtxAction('rename')"><span>✏️ Rename</span><span
+        class="ctx-key">F2</span></button>
+    <button class="ctx-item" onclick="expCtxAction('copypath')"><span>🔗 Copy Path</span><span
+        class="ctx-key"></span></button>
+    <button class="ctx-item" onclick="expCtxAction('download')"><span>⬇️ Download</span><span
+        class="ctx-key"></span></button>
+    <button class="ctx-item" onclick="expCtxAction('beam')"><span>⚡ Beam to Another Phone</span><span
+        class="ctx-key"></span></button>
+    <button class="ctx-item" onclick="expCtxAction('info')"><span>ℹ️ Properties</span><span
+        class="ctx-key"></span></button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item danger" onclick="expCtxAction('delete')"><span>🗑️ Delete</span><span
+        class="ctx-key">Del</span></button>
+  </div>
+
+  <!-- TEXT FILE VIEWER / EDITOR MODAL -->
+  <div id="text-edit-modal" class="modal-backdrop" onclick="if(event.target===this)this.classList.remove('open')">
+    <div class="modal-box" style="align-items:stretch;">
+      <div class="row" style="width:100%; justify-content:space-between;">
+        <span id="text-edit-title" class="mono" style="font-weight:700;color:var(--accent);">📝 Text Editor</span>
+        <div class="row" style="gap:6px;">
+          <button class="btn btn-accent btn-sm" onclick="saveRemoteTextFile()">💾 Save to Phone</button>
+          <button class="btn btn-sm btn-danger"
+            onclick="document.getElementById('text-edit-modal').classList.remove('open')">✕ Close</button>
+        </div>
+      </div>
+      <textarea id="text-edit-body" class="text-editor-area" spellcheck="false"></textarea>
+    </div>
+  </div>
+
+  <!-- FILE PROPERTIES MODAL -->
+  <div id="prop-modal" class="modal-backdrop" onclick="if(event.target===this)this.classList.remove('open')">
+    <div class="modal-box" style="min-width:440px; max-width:720px; align-items:stretch;">
+      <div class="row" style="width:100%; justify-content:space-between;">
+        <span id="prop-title" style="font-weight:700;color:var(--accent);">ℹ️ File Properties</span>
+        <div class="row" style="gap:6px;">
+          <button class="btn btn-sm" onclick="copyText(state.propPath || '')">🔗 Copy Path</button>
+          <button class="btn btn-sm btn-danger"
+            onclick="document.getElementById('prop-modal').classList.remove('open')">✕ Close</button>
+        </div>
+      </div>
+      <pre id="prop-body" class="mono"
+        style="background:rgba(5,8,17,0.85);padding:12px;border-radius:10px;border:1px solid var(--border);max-height:55vh;overflow:auto;user-select:text;white-space:pre-wrap;"></pre>
+    </div>
+  </div>
+
+  <!-- PHONE-TO-PHONE DIRECT FILE BEAM MODAL -->
+  <div id="beam-modal" class="modal-backdrop" onclick="if(event.target===this)this.classList.remove('open')">
+    <div class="modal-box" style="min-width:440px; max-width:560px; align-items:stretch;">
+      <div class="row" style="width:100%; justify-content:space-between;">
+        <span style="font-weight:700;color:var(--accent);">⚡ Phone-to-Phone Direct File Beam</span>
+        <button class="btn btn-sm btn-danger" onclick="document.getElementById('beam-modal').classList.remove('open')">✕ Close</button>
+      </div>
+      <div id="beam-summary" class="muted" style="font-size:12.5px;">সিলেক্টেড ফাইলগুলো সরাসরি অন্য ফোনে পাঠানো হবে।</div>
+      <div class="field">
+        <span class="field-lbl">Target Phone (Receiver)</span>
+        <select id="beam-target"></select>
+      </div>
+      <div class="field">
+        <span class="field-lbl">Destination Folder on Target Phone</span>
+        <input id="beam-dest" class="mono" type="text" value="/sdcard/Download" />
+      </div>
+      <div class="row" style="gap:5px;">
+        <button class="chip-btn" onclick="document.getElementById('beam-dest').value='/sdcard/Download'">⬇️ Download</button>
+        <button class="chip-btn" onclick="document.getElementById('beam-dest').value='/sdcard/Pictures'">🖼️ Pictures</button>
+        <button class="chip-btn" onclick="document.getElementById('beam-dest').value='/sdcard/Documents'">📄 Documents</button>
+        <button class="chip-btn" onclick="document.getElementById('beam-dest').value='/sdcard'">🏠 /sdcard</button>
+      </div>
+      <label class="toggle-switch" style="margin-top:4px;">
+        <input id="beam-install-apk" type="checkbox" checked />
+        📲 ফাইলটি `.apk` হলে টার্গেট ফোনে সরাসরি ইনস্টল করবে
+      </label>
+      <div class="row" style="justify-content:flex-end; margin-top:6px;">
+        <button class="btn btn-sm" onclick="document.getElementById('beam-modal').classList.remove('open')">Cancel</button>
+        <button class="btn btn-accent" onclick="startBeamTransfer()">⚡ Start Beam Now</button>
       </div>
     </div>
   </div>

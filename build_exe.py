@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Nuitka Secure Native EXE Builder for ADB Control Pro v1.0.0
+Nuitka Secure Native EXE Builder for ADB Control Pro v1.1.0
 Developer: Sabbir Ahmmed (https://github.com/sabbir-repo)
 """
 
@@ -9,10 +9,10 @@ import subprocess
 import sys
 
 APP_NAME = "ADB Control Pro"
-APP_VERSION = "1.0.0.0"
+APP_VERSION = "1.1.0.0"
 APP_DEVELOPER = "Sabbir Ahmmed (https://github.com/sabbir-repo)"
 OUTPUT_DIR = "dist_nuitka"
-OUTPUT_EXE = "ADBControlPro_v1.0.0.exe"
+OUTPUT_EXE = "ADBControlPro_v1.1.0.exe"
 
 
 def main() -> int:
@@ -36,6 +36,7 @@ def main() -> int:
         "--include-package=clr_loader",
         "--include-package=zeroconf",
         "--include-package=qrcode",
+        "--include-package=cryptography",
         "--nofollow-import-to=tkinter,customtkinter,rich,PIL,matplotlib,numpy,pytest,webview.platforms.android,webview.platforms.cocoa,webview.platforms.gtk,webview.platforms.qt,webview.platforms.cef",
         f"--product-name={APP_NAME}",
         "--file-description=ADB Control Pro - Modern Android ADB Desktop Suite",

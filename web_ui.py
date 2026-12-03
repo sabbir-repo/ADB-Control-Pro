@@ -7,8 +7,9 @@ Keeps `ui.py` 100% untouched while reusing all existing Python engines:
 
 from __future__ import annotations
 
+import atexit
 import base64
-import io
+import json
 import os
 import queue
 import re
@@ -32,9 +33,19 @@ from device_profiles import (
 )
 from macros import MacroStore, execute_macro
 from main import ADB, ADBError
-from reconnect_watchdog import AutoReconnectWatchdog, scan_subnet_port
+from network_inspector import NetworkCaptureProxy
+from reconnect_watchdog import AutoReconnectWatchdog, discover_mdns_targets, scan_subnet_port
+from tool_installer import (
+    add_tools_to_user_path as _add_tools_to_user_path,
+    build_scrcpy_env,
+    install_adb as _install_adb,
+    install_scrcpy as _install_scrcpy,
+    managed_adb_path,
+    managed_scrcpy_path,
+    resolve_tool_status,
+)
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_DEVELOPER = "Sabbir Ahmmed"
 APP_GITHUB = "https://github.com/sabbir-repo"
 
@@ -52,11 +63,105 @@ def _err(exc: Any) -> dict:
     return {"ok": False, "error": str(exc)}
 
 
+DEFAULT_APP_SETTINGS: Dict[str, Any] = {
+    "theme": "emerald",
+    "compact_ui": False,
+    "start_page": "remote",
+    "console_open": True,
+    "toast_ms": 3000,
+    "adb_timeout": 30,
+    "auto_start_watchdog": True,
+    "watchdog_keepalive": True,
+    "telemetry_interval_sec": 12,
+    "default_tcpip_port": 5555,
+    "auto_detect_sim": True,
+    "soff_res": "720",
+    "soff_fps": "30",
+    "soff_bitrate": "2M",
+    "soff_audio": "silent_all",
+    "soff_codec": "h264",
+    "soff_stay_awake": True,
+    "soff_power_off_close": False,
+    "soff_always_top": False,
+    "soff_read_only": False,
+    "screenshot_auto_copy": True,
+    "save_dir": "",
+    "explorer_home": "/sdcard",
+    "hover_preview_enabled": True,
+    "hover_preview_delay_ms": 1000,
+    "hover_preview_max_mb": 5,
+    "confirm_delete": True,
+    "adb_path": "adb",
+    "scrcpy_path": "scrcpy",
+}
+
+
+class AppSettingsStore:
+    """Persistent JSON settings store for ADB Control Pro."""
+
+    def __init__(self, path: str):
+        self.path = path
+
+    @staticmethod
+    def sanitize(raw: Optional[dict]) -> Dict[str, Any]:
+        cfg = dict(DEFAULT_APP_SETTINGS)
+        if not isinstance(raw, dict):
+            return cfg
+        for k, default_val in DEFAULT_APP_SETTINGS.items():
+            if k not in raw or raw[k] is None:
+                continue
+            v = raw[k]
+            if isinstance(default_val, bool):
+                cfg[k] = bool(v)
+            elif isinstance(default_val, int):
+                try:
+                    cfg[k] = int(v)
+                except (TypeError, ValueError):
+                    cfg[k] = default_val
+            else:
+                cfg[k] = str(v).strip()
+
+        if cfg["theme"] not in ("emerald", "indigo", "cyan", "rose"):
+            cfg["theme"] = "emerald"
+        if cfg["start_page"] not in ("remote", "connect", "scrcpy", "files", "apps", "comms", "macro", "dev"):
+            cfg["start_page"] = "remote"
+        cfg["toast_ms"] = max(1000, min(10000, cfg["toast_ms"]))
+        cfg["adb_timeout"] = max(5, min(300, cfg["adb_timeout"]))
+        cfg["telemetry_interval_sec"] = max(4, min(120, cfg["telemetry_interval_sec"]))
+        cfg["default_tcpip_port"] = max(1024, min(65535, cfg["default_tcpip_port"]))
+        cfg["hover_preview_delay_ms"] = max(150, min(5000, cfg["hover_preview_delay_ms"]))
+        cfg["hover_preview_max_mb"] = max(1, min(50, cfg["hover_preview_max_mb"]))
+        cfg["explorer_home"] = cfg["explorer_home"] or "/sdcard"
+        cfg["adb_path"] = cfg["adb_path"] or "adb"
+        cfg["scrcpy_path"] = cfg["scrcpy_path"] or "scrcpy"
+        return cfg
+
+    def load(self) -> Dict[str, Any]:
+        if not os.path.exists(self.path):
+            return dict(DEFAULT_APP_SETTINGS)
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return self.sanitize(data)
+        except (OSError, json.JSONDecodeError):
+            return dict(DEFAULT_APP_SETTINGS)
+
+    def save(self, data: dict) -> Dict[str, Any]:
+        clean = self.sanitize(data)
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(clean, f, indent=2, ensure_ascii=False)
+        return clean
+
+
 class ADBWebAPI:
     """Thread-safe Python bridge exposed to the PyWebView frontend via `window.pywebview.api`."""
 
     def __init__(self):
-        self._adb = ADB(timeout=30)
+        self._settings_store = AppSettingsStore(os.path.join(BASE_DIR, "app_settings.json"))
+        self._settings: Dict[str, Any] = self._settings_store.load()
+        self._scrcpy_bin: str = "scrcpy"
+        self._adb = ADB(timeout=int(self._settings.get("adb_timeout", 30)))
+        self._apply_runtime_settings()
         self._profile_store = DeviceProfileStore(os.path.join(BASE_DIR, "device_profiles.json"))
         self._sim_store = DeviceSimStore(os.path.join(BASE_DIR, "device_sim_numbers.json"))
         self._macro_store = MacroStore(os.path.join(BASE_DIR, "macros.json"))
@@ -75,6 +180,29 @@ class ADBWebAPI:
         self._transfer_cancel: Optional[threading.Event] = None
         self._preview_lock = threading.Lock()
         self._preview_cancel: Optional[threading.Event] = None
+        self._silent_lock = threading.Lock()
+        self._silent_sessions: Dict[str, dict] = {}
+        self._touch_lock_lock = threading.Lock()
+        self._touch_lock_sessions: Dict[str, dict] = {}
+        self._install_lock = threading.Lock()
+        self._install_cancel: Optional[threading.Event] = None
+        self._install_state: Dict[str, Any] = {
+            "active": False,
+            "stage": "",
+            "pct": 0.0,
+            "done": "",
+            "total": "",
+            "speed": "",
+            "error": "",
+            "finished_msg": "",
+            "updated_settings": None,
+        }
+        atexit.register(self._restore_all_silent_sessions)
+        atexit.register(self._release_all_touch_locks)
+        self._net_proxy = NetworkCaptureProxy(os.path.join(BASE_DIR, "ca_certs"))
+        self._net_capture_lock = threading.Lock()
+        self._net_capture_session: Optional[dict] = None
+        atexit.register(self._cleanup_network_capture)
         self._transfer_state: Dict[str, Any] = {
             "active": False,
             "label": "",
@@ -555,6 +683,430 @@ class ADBWebAPI:
         except Exception as e:
             return _err(e)
 
+    def copy_paths(self, sources: List[str], dest_dir: str, use_root: bool = False) -> dict:
+        """Copies one or more files/folders into `dest_dir` on the phone."""
+        try:
+            pinned = self._pinned_adb()
+            cnt = pinned.copy_paths(sources, dest_dir, use_root=bool(use_root))
+            return _ok({"count": cnt}, f"📋 {cnt}টি আইটেম কপি সম্পন্ন → {dest_dir}")
+        except Exception as e:
+            return _err(e)
+
+    def move_paths(self, sources: List[str], dest_dir: str, use_root: bool = False) -> dict:
+        """Moves (Cut & Paste) one or more files/folders into `dest_dir` on the phone."""
+        try:
+            pinned = self._pinned_adb()
+            cnt = pinned.move_paths(sources, dest_dir, use_root=bool(use_root))
+            return _ok({"count": cnt}, f"✂️ {cnt}টি আইটেম মুভ সম্পন্ন → {dest_dir}")
+        except Exception as e:
+            return _err(e)
+
+    def path_info(self, remote_path: str, use_root: bool = False) -> dict:
+        """Returns detailed file/folder properties (permissions, exact size, timestamps)."""
+        try:
+            pinned = self._pinned_adb()
+            info = pinned.get_path_info(remote_path, use_root=bool(use_root))
+            return _ok(info, f"ℹ️ Properties: {info['name']}")
+        except Exception as e:
+            return _err(e)
+
+    def read_text_file(self, remote_path: str, use_root: bool = False) -> dict:
+        """Reads a text/config file on the phone for viewing/editing."""
+        try:
+            pinned = self._pinned_adb()
+            txt = pinned.read_text_file(remote_path, use_root=bool(use_root))
+            return _ok({"path": remote_path, "name": os.path.basename(remote_path), "content": txt})
+        except Exception as e:
+            return _err(e)
+
+    def write_text_file(self, remote_path: str, content: str, use_root: bool = False) -> dict:
+        """Saves edited text/config content back to the phone."""
+        try:
+            pinned = self._pinned_adb()
+            pinned.write_text_file(remote_path, content, use_root=bool(use_root))
+            return _ok({"path": remote_path}, f"💾 সেভ হয়েছে: {os.path.basename(remote_path)}")
+        except Exception as e:
+            return _err(e)
+
+    def search_files(
+        self,
+        query: str = "",
+        root_dir: str = "/sdcard",
+        file_type: str = "all",
+        use_root: bool = False,
+    ) -> dict:
+        """Deep recursive file search across the connected phone."""
+        try:
+            pinned = self._pinned_adb()
+            items = pinned.search_files(
+                query=query,
+                root_dir=root_dir,
+                file_type=file_type,
+                use_root=bool(use_root),
+                limit=120,
+            )
+            return _ok(
+                {"items": items, "root_dir": root_dir, "query": query},
+                f"🔎 {len(items)}টি ফাইল পাওয়া গেছে।",
+            )
+        except Exception as e:
+            return _err(e)
+
+    def beam_items_to_device(
+        self,
+        items: List[dict],
+        target_serial: str,
+        dest_dir: str = "/sdcard/Download",
+        use_root: bool = False,
+        auto_install_apk: bool = False,
+    ) -> dict:
+        """Phone-to-Phone Direct File Beam: pulls selected items from Phone A and pushes/installs directly onto Phone B."""
+        try:
+            src_adb = self._pinned_adb()
+            dst_serial = (target_serial or "").strip()
+            if not dst_serial:
+                raise ADBError("টার্গেট ফোন সিলেক্ট করুন।")
+            if dst_serial == src_adb.serial:
+                raise ADBError("একই ফোনে Beam করা যাবে না — অন্য একটি কানেক্টেড ফোন সিলেক্ট করুন।")
+            valid = [it for it in (items or []) if isinstance(it, dict) and (it.get("path") or "").strip()]
+            if not valid:
+                raise ADBError("Beam করার জন্য কমপক্ষে ১টি ফাইল/ফোল্ডার সিলেক্ট করুন।")
+
+            dst_adb = ADB(serial=dst_serial, timeout=self._adb.timeout)
+            clean_dest = (dest_dir or "/sdcard/Download").strip().rstrip("/") or "/sdcard/Download"
+            root_flag = bool(use_root)
+            install_apk = bool(auto_install_apk)
+            total_items = len(valid)
+
+            def _job(cb, cancel_ev):
+                import shutil
+
+                tmp_root = tempfile.mkdtemp(prefix="adb_beam_")
+                done_count = 0
+                try:
+                    dst_adb.mkdir(clean_dest)
+                    for idx, it in enumerate(valid, 1):
+                        if cancel_ev.is_set():
+                            raise ADBError(f"Beam বাতিল হয়েছে ({done_count}/{total_items} সম্পন্ন)।")
+                        rpath = str(it.get("path")).strip()
+                        is_dir = bool(it.get("is_dir") or it.get("type") == "dir")
+                        name = os.path.basename(rpath.rstrip("/")) or f"item_{idx}"
+                        local_stage = tmp_root if is_dir else os.path.join(tmp_root, name)
+
+                        with self._transfer_lock:
+                            self._transfer_state["label"] = f"⚡ Pulling from Phone A ({idx}/{total_items}): {name}"
+
+                        def _pull_cb(done_b, total_b, pct, speed_bps, _i=idx):
+                            overall = (((_i - 1) + (pct / 200.0)) / total_items) * 100.0
+                            cb(done_b, total_b, overall, speed_bps)
+
+                        if root_flag:
+                            src_adb.pull_root(rpath, local_stage, progress_callback=_pull_cb, cancel_event=cancel_ev)
+                        else:
+                            try:
+                                src_adb.pull(rpath, local_stage, progress_callback=_pull_cb, cancel_event=cancel_ev)
+                            except ADBError as exc:
+                                if "permission denied" in str(exc).lower() and src_adb.has_root():
+                                    src_adb.pull_root(rpath, local_stage, progress_callback=_pull_cb, cancel_event=cancel_ev)
+                                else:
+                                    raise
+
+                        if cancel_ev.is_set():
+                            raise ADBError(f"Beam বাতিল হয়েছে ({done_count}/{total_items} সম্পন্ন)।")
+
+                        pulled_local = os.path.join(tmp_root, name) if is_dir else local_stage
+                        if install_apk and not is_dir and name.lower().endswith(".apk"):
+                            with self._transfer_lock:
+                                self._transfer_state["label"] = f"📲 Installing APK on {dst_serial} ({idx}/{total_items}): {name}"
+                            dst_adb.install_apk(pulled_local)
+                        else:
+                            with self._transfer_lock:
+                                self._transfer_state["label"] = f"⚡ Sending to {dst_serial} ({idx}/{total_items}): {name}"
+
+                            def _push_cb(done_b, total_b, pct, speed_bps, _i=idx):
+                                overall = (((_i - 1) + 0.5 + (pct / 200.0)) / total_items) * 100.0
+                                cb(done_b, total_b, overall, speed_bps)
+
+                            dst_target = f"{clean_dest}/{name}" if not is_dir else clean_dest
+                            dst_adb.push(pulled_local, dst_target, progress_callback=_push_cb, cancel_event=cancel_ev)
+                        done_count += 1
+                    return f"⚡ Beam সম্পন্ন! {done_count}টি আইটেম → {dst_serial} ({clean_dest})"
+                finally:
+                    shutil.rmtree(tmp_root, ignore_errors=True)
+
+            return self._run_transfer_bg(f"⚡ Beaming {total_items} item(s) → {dst_serial}", _job)
+        except Exception as e:
+            return _err(e)
+
+    # ─────────────────────────── ADB Port Forward & Reverse Manager ───────────────────────────
+    def list_port_rules(self) -> dict:
+        try:
+            pinned = self._pinned_adb()
+            data = pinned.list_port_rules()
+            total = len(data["forwards"]) + len(data["reverses"])
+            return _ok(data, f"🌐 {total}টি অ্যাক্টিভ পোর্ট রুল লোড হয়েছে।")
+        except Exception as e:
+            return _err(e)
+
+    def add_port_rule(self, direction: str, local_spec: str, remote_spec: str) -> dict:
+        try:
+            pinned = self._pinned_adb()
+            out = pinned.add_port_rule(direction, local_spec, remote_spec)
+            rules = pinned.list_port_rules()
+            return _ok(rules, f"🌐 {direction.upper()} যুক্ত হয়েছে: {local_spec} ↔ {remote_spec} ({out})")
+        except Exception as e:
+            return _err(e)
+
+    def remove_port_rule(self, direction: str, local_spec: str) -> dict:
+        try:
+            pinned = self._pinned_adb()
+            pinned.remove_port_rule(direction, local_spec)
+            rules = pinned.list_port_rules()
+            return _ok(rules, f"🗑️ রুল রিমুভ হয়েছে: {direction} {local_spec}")
+        except Exception as e:
+            return _err(e)
+
+    def clear_port_rules(self, direction: str = "all") -> dict:
+        try:
+            pinned = self._pinned_adb()
+            pinned.clear_port_rules(direction)
+            rules = pinned.list_port_rules()
+            return _ok(rules, "🧹 সব Port Forward/Reverse রুল ক্লিয়ার করা হয়েছে।")
+        except Exception as e:
+            return _err(e)
+
+    def test_port_rule(self, direction: str, local_spec: str, remote_spec: str) -> dict:
+        try:
+            pinned = self._pinned_adb()
+            res = pinned.test_port_rule(direction, local_spec, remote_spec)
+            rules = pinned.list_port_rules()
+            res["rules"] = rules
+            return _ok(res, res.get("summary", "Test completed."))
+        except Exception as e:
+            return _err(e)
+
+    def open_port_url(self, direction: str, url: str) -> dict:
+        try:
+            u = (url or "").strip()
+            if not u:
+                raise ADBError("ওপেন করার জন্য বৈধ URL নেই।")
+            d = (direction or "reverse").strip().lower()
+            if d == "reverse":
+                pinned = self._pinned_adb()
+                pinned.open_url(u)
+                return _ok(u, f"📱 ফোনের ব্রাউজারে ওপেন করা হয়েছে: {u}")
+            import webbrowser
+
+            webbrowser.open(u)
+            return _ok(u, f"💻 পিসির ব্রাউজারে ওপেন করা হয়েছে: {u}")
+        except Exception as e:
+            return _err(e)
+
+    # ─────────────────────────── App Network Request Capture ───────────────────────────
+    def _cleanup_network_capture(self) -> None:
+        """Crash-safe cleanup of proxy, adb reverse, global http_proxy & Root iptables rules."""
+        with self._net_capture_lock:
+            sess = self._net_capture_session
+            self._net_capture_session = None
+        try:
+            self._net_proxy.stop()
+        except Exception:
+            pass
+        if not sess:
+            return
+        try:
+            adb_inst = ADB(serial=sess.get("serial"), timeout=8)
+            if sess.get("mode") == "root_uid":
+                adb_inst.clear_root_uid_redirect()
+            else:
+                adb_inst.set_global_http_proxy(None)
+            port = sess.get("port")
+            if port:
+                adb_inst.run(["reverse", "--remove", f"tcp:{port}"], check=False, timeout=6)
+        except Exception:
+            pass
+
+    def network_capture_status(self) -> dict:
+        try:
+            st = self._net_proxy.status_dict()
+            with self._net_capture_lock:
+                st["session"] = dict(self._net_capture_session) if self._net_capture_session else None
+            st["has_root"] = False
+            st["ca_system_installed"] = False
+            st["ca_user_installed"] = False
+            try:
+                if self._adb.serial:
+                    pinned = ADB(serial=self._adb.serial, timeout=6)
+                    st["has_root"] = pinned.has_root()
+                    if st.get("ca_hash"):
+                        ca_st = pinned.check_dev_ca_installed(f"{st['ca_hash']}.0")
+                        st["ca_system_installed"] = bool(ca_st.get("system_installed"))
+                        st["ca_user_installed"] = bool(ca_st.get("user_installed"))
+            except Exception:
+                pass
+            return _ok(st)
+        except Exception as e:
+            return _err(e)
+
+    def start_network_capture(
+        self,
+        target_pkg: str = "",
+        port: int = 8888,
+        decrypt_https: bool = True,
+        root_per_app: bool = False,
+        block_quic: bool = True,
+    ) -> dict:
+        try:
+            pinned = self._pinned_adb()
+            p = int(port or 8888)
+            if p < 1024 or p > 65535:
+                raise ADBError("প্রক্সি পোর্ট 1024 থেকে 65535 এর মধ্যে হতে হবে।")
+            pkg = (target_pkg or "").strip()
+            use_root_uid = bool(root_per_app)
+
+            # Stop any existing capture cleanly first
+            self._cleanup_network_capture()
+
+            uid = None
+            if use_root_uid:
+                if not pkg:
+                    raise ADBError("👑 Root Per-App ফিল্টারের জন্য আগে তালিকা থেকে নির্দিষ্ট ১টি অ্যাপ সিলেক্ট করুন।")
+                if not pinned.has_root():
+                    raise ADBError("Root Per-App ফিল্টারের জন্য ডিভাইসে Root (`su`) অ্যাক্সেস প্রয়োজন।")
+                uid = pinned.get_app_uid(pkg)
+
+            mode = "root_uid" if use_root_uid else "proxy"
+            # 1. Start local PC HTTP/HTTPS/SNI proxy
+            self._net_proxy.start(port=p, decrypt_https=bool(decrypt_https), target_app=pkg, capture_mode=mode)
+            try:
+                # 2. Create ADB Reverse tunnel (Phone :p -> PC :p)
+                pinned.add_port_rule("reverse", str(p), str(p))
+                # 3. Route traffic from phone to local proxy
+                if use_root_uid and uid is not None:
+                    pinned.setup_root_uid_redirect(uid, p, block_quic=bool(block_quic))
+                else:
+                    pinned.set_global_http_proxy(f"127.0.0.1:{p}")
+            except Exception:
+                self._net_proxy.stop()
+                try:
+                    pinned.run(["reverse", "--remove", f"tcp:{p}"], check=False, timeout=5)
+                except Exception:
+                    pass
+                raise
+
+            with self._net_capture_lock:
+                self._net_capture_session = {
+                    "serial": pinned.serial,
+                    "port": p,
+                    "mode": mode,
+                    "pkg": pkg,
+                    "uid": uid,
+                    "decrypt_https": bool(decrypt_https),
+                }
+
+            st_res = self.network_capture_status()
+            st_data = st_res.get("data") if st_res.get("ok") else self._net_proxy.status_dict()
+            if use_root_uid:
+                msg = f"🕵️ ক্যাপচার চালু হয়েছে! (👑 Root Per-App: {pkg} [UID {uid}] → :{p})"
+            else:
+                msg = f"🕵️ ক্যাপচার চালু হয়েছে! (Global Proxy → 127.0.0.1:{p})"
+            return _ok(st_data, msg)
+        except Exception as e:
+            return _err(e)
+
+    def stop_network_capture(self) -> dict:
+        try:
+            self._cleanup_network_capture()
+            st_res = self.network_capture_status()
+            st_data = st_res.get("data") if st_res.get("ok") else self._net_proxy.status_dict()
+            return _ok(st_data, "⏹️ নেটওয়ার্ক ক্যাপচার বন্ধ করা হয়েছে এবং ফোনের প্রক্সি/iptables ক্লিন করা হয়েছে।")
+        except Exception as e:
+            return _err(e)
+
+    def poll_network_capture(self, since_id: int = 0) -> dict:
+        try:
+            items = self._net_proxy.get_entries_since(int(since_id or 0))
+            st = self._net_proxy.status_dict()
+            with self._net_capture_lock:
+                st["session"] = dict(self._net_capture_session) if self._net_capture_session else None
+            return _ok({"status": st, "items": items})
+        except Exception as e:
+            return _err(e)
+
+    def get_network_request_detail(self, entry_id: int) -> dict:
+        try:
+            detail = self._net_proxy.get_entry_detail(int(entry_id))
+            if not detail:
+                raise ADBError("রিকোয়েস্টটি আর বাফারে নেই।")
+            return _ok(detail)
+        except Exception as e:
+            return _err(e)
+
+    def clear_network_capture(self) -> dict:
+        try:
+            self._net_proxy.clear()
+            return _ok(self._net_proxy.status_dict(), "🧹 ক্যাপচার লিস্ট ক্লিয়ার করা হয়েছে।")
+        except Exception as e:
+            return _err(e)
+
+    def install_network_ca(self, as_system_root: bool = False) -> dict:
+        try:
+            pinned = self._pinned_adb()
+            ca_info = self._net_proxy.ca.ensure_ca()
+            src_path = ca_info["android_cert_path"] if as_system_root else ca_info["ca_cert_path"]
+            res = pinned.install_dev_ca_cert(src_path, ca_info["android_filename"], as_system_root=bool(as_system_root))
+            st_res = self.network_capture_status()
+            res["status"] = st_res.get("data") if st_res.get("ok") else {}
+            return _ok(res, res.get("message", "CA Certificate installed."))
+        except Exception as e:
+            return _err(e)
+
+    def remove_network_ca(self) -> dict:
+        try:
+            pinned = self._pinned_adb()
+            pinned.remove_system_dev_ca()
+            st_res = self.network_capture_status()
+            return _ok(st_res.get("data") if st_res.get("ok") else {}, "🗑️ System Dev CA সার্টিফিকেট আনমাউন্ট করা হয়েছে।")
+        except Exception as e:
+            return _err(e)
+
+    def relaunch_captured_app(self, pkg: str) -> dict:
+        try:
+            p = (pkg or "").strip()
+            if not p:
+                raise ADBError("আগে একটি অ্যাপ সিলেক্ট করুন।")
+            pinned = self._pinned_adb()
+            pinned.force_stop(p)
+            time.sleep(0.35)
+            pinned.launch_app(p)
+            return _ok(p, f"🔄 '{p}' রিস্টার্ট করা হয়েছে — নতুন রিকোয়েস্টগুলো এখন ক্যাপচার হবে!")
+        except Exception as e:
+            return _err(e)
+
+    def export_network_capture_dialog(self) -> dict:
+        try:
+            entries = self._net_proxy.export_entries()
+            if not entries:
+                raise ADBError("এক্সপোর্ট করার মতো কোনো ক্যাপচার করা রিকোয়েস্ট নেই।")
+            if not self._window:
+                raise ADBError("Window ready নয়।")
+            import webview
+
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            save_path = self._window.create_file_dialog(
+                webview.FileDialog.SAVE,
+                save_filename=f"network_capture_{stamp}.json",
+                file_types=("JSON Files (*.json)",),
+            )
+            if not save_path:
+                return _ok(None, "Cancelled")
+            out_file = save_path[0] if isinstance(save_path, (list, tuple)) else save_path
+            with open(out_file, "w", encoding="utf-8") as f:
+                json.dump(entries, f, indent=2, ensure_ascii=False)
+            return _ok(out_file, f"💾 {len(entries)}টি রিকোয়েস্ট এক্সপোর্ট হয়েছে: {os.path.basename(out_file)}")
+        except Exception as e:
+            return _err(e)
+
     def download_items_dialog(self, items: List[dict], use_root: bool = False) -> dict:
         """Downloads multiple selected files/folders into one chosen PC folder with live progress."""
         try:
@@ -592,7 +1144,13 @@ class ADBWebAPI:
                     if root_flag:
                         pinned.pull_root(rpath, dst, progress_callback=_item_cb, cancel_event=cancel_ev)
                     else:
-                        pinned.pull(rpath, dst, progress_callback=_item_cb, cancel_event=cancel_ev)
+                        try:
+                            pinned.pull(rpath, dst, progress_callback=_item_cb, cancel_event=cancel_ev)
+                        except ADBError as exc:
+                            if "permission denied" in str(exc).lower() and pinned.has_root():
+                                pinned.pull_root(rpath, dst, progress_callback=_item_cb, cancel_event=cancel_ev)
+                            else:
+                                raise
                     done_count += 1
                 return f"⬇️ {done_count}টি আইটেম ডাউনলোড সম্পন্ন → {save_dir}"
 
@@ -679,7 +1237,13 @@ class ADBWebAPI:
                 if root_flag:
                     pinned.pull_root(remote_path, dst, progress_callback=cb, cancel_event=cancel_ev)
                 else:
-                    pinned.pull(remote_path, dst, progress_callback=cb, cancel_event=cancel_ev)
+                    try:
+                        pinned.pull(remote_path, dst, progress_callback=cb, cancel_event=cancel_ev)
+                    except ADBError as exc:
+                        if "permission denied" in str(exc).lower() and pinned.has_root():
+                            pinned.pull_root(remote_path, dst, progress_callback=cb, cancel_event=cancel_ev)
+                        else:
+                            raise
                 return f"⬇️ ডাউনলোড সম্পন্ন: {name} → {dst}"
 
             return self._run_transfer_bg(f"Downloading {name}", _job)
@@ -713,8 +1277,8 @@ class ADBWebAPI:
         except Exception as e:
             return _err(e)
 
-    def upload_dropped_file(self, remote_dir: str, filename: str, data_b64: str) -> dict:
-        """Handles Drag & Drop files from Windows Explorer: auto-installs .apk, uploads all other files."""
+    def upload_dropped_file(self, remote_dir: str, filename: str, data_b64: str, use_root: bool = False) -> dict:
+        """Handles Drag & Drop files from Windows Explorer: auto-installs .apk, uploads all other files (supports Root Mode)."""
         try:
             pinned = self._pinned_adb()
             safe_name = os.path.basename((filename or "file.bin").replace("\\", "/"))
@@ -727,6 +1291,7 @@ class ADBWebAPI:
 
             clean_dir = (remote_dir or "/sdcard/Download").rstrip("/") or "/"
             is_apk = safe_name.lower().endswith(".apk")
+            root_flag = bool(use_root)
 
             def _job(cb, cancel_ev):
                 try:
@@ -736,7 +1301,16 @@ class ADBWebAPI:
                         cb(len(raw_bytes), len(raw_bytes), 100.0, 0.0)
                         return f"📲 Drop APK ইনস্টল সম্পন্ন: {safe_name} ({out.strip()})"
                     dst = f"/{safe_name}" if clean_dir == "/" else f"{clean_dir}/{safe_name}"
-                    pinned.push(tmp_path, dst, progress_callback=cb, cancel_event=cancel_ev)
+                    if root_flag:
+                        pinned.push_root(tmp_path, dst, progress_callback=cb, cancel_event=cancel_ev)
+                    else:
+                        try:
+                            pinned.push(tmp_path, dst, progress_callback=cb, cancel_event=cancel_ev)
+                        except ADBError as exc:
+                            if "permission denied" in str(exc).lower() and pinned.has_root():
+                                pinned.push_root(tmp_path, dst, progress_callback=cb, cancel_event=cancel_ev)
+                            else:
+                                raise
                     return f"⬆️ Drop আপলোড সম্পন্ন: {safe_name} → {dst}"
                 finally:
                     try:
@@ -759,8 +1333,8 @@ class ADBWebAPI:
             return _ok(True)
         return _ok(False)
 
-    def preview_remote_image(self, remote_path: str, max_mb: float = 15.0) -> dict:
-        """Pulls a phone image to a temp file and returns a Base64 data URL (cancels any previous preview pull)."""
+    def preview_remote_image(self, remote_path: str, max_mb: float = 15.0, use_root: bool = False) -> dict:
+        """Pulls a phone image to a temp file and returns a Base64 data URL (supports Root Mode & instant cancel)."""
         cancel_ev = threading.Event()
         with self._preview_lock:
             if self._preview_cancel is not None:
@@ -784,7 +1358,12 @@ class ADBWebAPI:
                 raise ADBError("শুধুমাত্র ইমেজ ফাইল (JPG, PNG, WEBP, GIF, BMP) প্রিভিউ করা যাবে।")
 
             limit_bytes = int(max(1.0, float(max_mb or 15.0)) * 1024 * 1024)
-            sz = pinned.get_remote_size(path_clean)
+            root_flag = bool(use_root)
+            if root_flag:
+                sz_s = pinned.root_shell(f"stat -c %s {shlex.quote(path_clean)} 2>/dev/null", check=False, timeout=6).strip()
+                sz = int(sz_s) if sz_s.isdigit() else 0
+            else:
+                sz = pinned.get_remote_size(path_clean)
             if cancel_ev.is_set():
                 return _ok({"cancelled": True})
             if sz > limit_bytes:
@@ -793,7 +1372,16 @@ class ADBWebAPI:
             fd, tmp_path = tempfile.mkstemp(suffix=ext, prefix="adb_prev_")
             os.close(fd)
             try:
-                pinned.pull(path_clean, tmp_path, cancel_event=cancel_ev)
+                if root_flag:
+                    pinned.pull_root(path_clean, tmp_path, cancel_event=cancel_ev)
+                else:
+                    try:
+                        pinned.pull(path_clean, tmp_path, cancel_event=cancel_ev)
+                    except ADBError as exc:
+                        if "permission denied" in str(exc).lower() and pinned.has_root():
+                            pinned.pull_root(path_clean, tmp_path, cancel_event=cancel_ev)
+                        else:
+                            raise
                 if cancel_ev.is_set():
                     return _ok({"cancelled": True})
                 with open(tmp_path, "rb") as f:
@@ -849,15 +1437,346 @@ class ADBWebAPI:
         except Exception:
             return False
 
+    def _save_root(self) -> str:
+        custom = (self._settings.get("save_dir") or "").strip()
+        if custom and os.path.isdir(custom):
+            return custom
+        return BASE_DIR
+
+    @staticmethod
+    def _resolve_live_binary(configured: str, managed_path: str, fallback_name: str) -> tuple[str, bool]:
+        """
+        Resolves a live executable path cleanly:
+        1. Explicit configured file path (if it actually exists on disk)
+        2. Bare command name found on system PATH (`shutil.which`)
+        3. App-managed `tools/` binary (if it exists on disk)
+        4. Global fallback on system PATH (`adb` / `scrcpy`) -> signals `stale=True` so settings self-heal!
+        """
+        import shutil
+
+        cfg = (configured or "").strip()
+        bare_names = (fallback_name.lower(), f"{fallback_name.lower()}.exe")
+        if cfg and cfg.lower() not in bare_names:
+            if os.path.isfile(cfg):
+                return cfg, False
+            # Configured explicit path was deleted/moved! Auto-fallback safely:
+            if os.path.isfile(managed_path):
+                return managed_path, True
+            if shutil.which(fallback_name):
+                return fallback_name, True
+            return fallback_name, True
+
+        if shutil.which(cfg or fallback_name):
+            return cfg or fallback_name, False
+        if os.path.isfile(managed_path):
+            return managed_path, False
+        return fallback_name, False
+
+    def _apply_runtime_settings(self) -> None:
+        cfg_adb = (self._settings.get("adb_path") or "adb").strip() or "adb"
+        cfg_scrcpy = (self._settings.get("scrcpy_path") or "scrcpy").strip() or "scrcpy"
+
+        live_adb, adb_stale = self._resolve_live_binary(cfg_adb, managed_adb_path(BASE_DIR), "adb")
+        live_sc, sc_stale = self._resolve_live_binary(cfg_scrcpy, managed_scrcpy_path(BASE_DIR), "scrcpy")
+
+        ADB.BINARY = live_adb
+        self._scrcpy_bin = live_sc
+        self._adb.timeout = int(self._settings.get("adb_timeout", 30))
+
+        # Self-heal app_settings.json if user deleted `tools/` after testing installer
+        if adb_stale or sc_stale:
+            if adb_stale:
+                self._settings["adb_path"] = live_adb
+            if sc_stale:
+                self._settings["scrcpy_path"] = live_sc
+            try:
+                self._settings_store.save(self._settings)
+            except Exception:
+                pass
+
+    def _get_live_scrcpy_bin(self) -> str:
+        """Always re-verifies scrcpy binary right before spawn so deleting `tools/` mid-session never throws WinError 2."""
+        live_sc, stale = self._resolve_live_binary(
+            self._settings.get("scrcpy_path") or self._scrcpy_bin or "scrcpy",
+            managed_scrcpy_path(BASE_DIR),
+            "scrcpy",
+        )
+        self._scrcpy_bin = live_sc
+        if stale:
+            self._settings["scrcpy_path"] = live_sc
+            try:
+                self._settings_store.save(self._settings)
+            except Exception:
+                pass
+        return live_sc
+
+    # ─────────────────────────── Built-in ADB & scrcpy Auto-Installer ───────────────────────────
+    def check_tools_status(self) -> dict:
+        try:
+            st = resolve_tool_status(
+                BASE_DIR,
+                self._settings.get("adb_path") or "adb",
+                self._settings.get("scrcpy_path") or "scrcpy",
+            )
+            return _ok(st)
+        except Exception as e:
+            return _err(e)
+
+    def install_tool(self, target: str = "both") -> dict:
+        """Downloads & installs official ADB Platform Tools and/or latest scrcpy in background with live progress."""
+        try:
+            t = (target or "both").strip().lower()
+            if t not in ("adb", "scrcpy", "both"):
+                raise ADBError(f"Unknown install target: {target}")
+
+            with self._install_lock:
+                if self._install_state.get("active"):
+                    raise ADBError("ইতিমধ্যেই একটি টুল ইনস্টল চলছে। শেষ হলে বা Cancel করে চেষ্টা করুন।")
+                cancel_ev = threading.Event()
+                self._install_cancel = cancel_ev
+                self._install_state = {
+                    "active": True,
+                    "stage": f"Preparing to install {t.upper()}...",
+                    "pct": 0.0,
+                    "done": "0 B",
+                    "total": "...",
+                    "speed": "0 B/s",
+                    "error": "",
+                    "finished_msg": "",
+                    "updated_settings": None,
+                }
+
+            def _make_cb(offset_pct: float, span_pct: float):
+                def _cb(stage: str, done_b: int, total_b: int, pct: float, speed_bps: float) -> None:
+                    overall = offset_pct + (min(100.0, max(0.0, pct)) / 100.0) * span_pct
+                    with self._install_lock:
+                        self._install_state["stage"] = stage
+                        self._install_state["pct"] = round(min(100.0, max(0.0, overall)), 1)
+                        self._install_state["done"] = ADB.format_bytes(done_b) if done_b > 0 else ""
+                        self._install_state["total"] = ADB.format_bytes(total_b) if total_b > 0 else ""
+                        self._install_state["speed"] = f"{ADB.format_bytes(speed_bps)}/s" if speed_bps > 0 else ""
+                return _cb
+
+            def _runner() -> None:
+                try:
+                    patch: Dict[str, Any] = {}
+                    done_labels: List[str] = []
+                    if t == "adb":
+                        res_adb = _install_adb(BASE_DIR, _make_cb(0.0, 100.0), cancel_ev)
+                        patch["adb_path"] = res_adb["path"]
+                        done_labels.append(f"ADB ({res_adb['version']})")
+                    elif t == "scrcpy":
+                        res_sc = _install_scrcpy(BASE_DIR, _make_cb(0.0, 100.0), cancel_ev)
+                        patch["scrcpy_path"] = res_sc["path"]
+                        done_labels.append(f"scrcpy ({res_sc['tag']})")
+                    else:
+                        res_adb = _install_adb(BASE_DIR, _make_cb(0.0, 50.0), cancel_ev)
+                        patch["adb_path"] = res_adb["path"]
+                        done_labels.append(f"ADB ({res_adb['version']})")
+                        res_sc = _install_scrcpy(BASE_DIR, _make_cb(50.0, 50.0), cancel_ev)
+                        patch["scrcpy_path"] = res_sc["path"]
+                        done_labels.append(f"scrcpy ({res_sc['tag']})")
+
+                    merged = dict(self._settings)
+                    merged.update(patch)
+                    self._settings = self._settings_store.save(merged)
+                    self._apply_runtime_settings()
+
+                    with self._install_lock:
+                        self._install_state["pct"] = 100.0
+                        self._install_state["stage"] = "Completed!"
+                        self._install_state["updated_settings"] = dict(self._settings)
+                        self._install_state["finished_msg"] = "✅ ইনস্টল সম্পন্ন: " + " ও ".join(done_labels)
+                        self._install_state["active"] = False
+                except Exception as exc:
+                    with self._install_lock:
+                        self._install_state["error"] = str(exc)
+                        self._install_state["active"] = False
+                finally:
+                    with self._install_lock:
+                        self._install_cancel = None
+
+            threading.Thread(target=_runner, daemon=True).start()
+            return _ok({"started": True, "target": t}, f"⬇️ {t.upper()} ডাউনলোড ও ইনস্টল শুরু হয়েছে...")
+        except Exception as e:
+            return _err(e)
+
+    def poll_tool_install(self) -> dict:
+        with self._install_lock:
+            snap = dict(self._install_state)
+            if not snap["active"] and (snap["finished_msg"] or snap["error"]):
+                self._install_state["finished_msg"] = ""
+                self._install_state["error"] = ""
+                self._install_state["updated_settings"] = None
+        return _ok(snap)
+
+    def cancel_tool_install(self) -> dict:
+        with self._install_lock:
+            ev = self._install_cancel
+        if ev is not None:
+            ev.set()
+            return _ok(True, "⏹️ ইনস্টলেশন বাতিল (Cancel) করা হচ্ছে...")
+        return _ok(False, "কোনো ইনস্টলেশন চলছে না।")
+
+    def add_tools_to_user_path(self) -> dict:
+        try:
+            res = _add_tools_to_user_path(BASE_DIR)
+            added = res.get("added") or []
+            if added:
+                return _ok(res, f"🧭 Windows User PATH-এ যুক্ত হয়েছে ({len(added)}টি ফোল্ডার)!")
+            return _ok(res, "✅ ইতিমধ্যেই Windows User PATH-এ যুক্ত আছে।")
+        except Exception as e:
+            return _err(e)
+
+    def get_settings(self) -> dict:
+        try:
+            self._settings = self._settings_store.load()
+            self._apply_runtime_settings()
+            return _ok(
+                {
+                    "settings": dict(self._settings),
+                    "defaults": dict(DEFAULT_APP_SETTINGS),
+                    "base_dir": BASE_DIR,
+                    "settings_file": self._settings_store.path,
+                    "version": APP_VERSION,
+                }
+            )
+        except Exception as e:
+            return _err(e)
+
+    def save_settings(self, patch: dict) -> dict:
+        try:
+            merged = dict(self._settings)
+            if isinstance(patch, dict):
+                merged.update(patch)
+            self._settings = self._settings_store.save(merged)
+            self._apply_runtime_settings()
+            return _ok(dict(self._settings), "⚙️ সেটিংস সেভ ও অ্যাপ্লাই হয়েছে!")
+        except Exception as e:
+            return _err(e)
+
+    def reset_settings(self) -> dict:
+        try:
+            self._settings = self._settings_store.save(dict(DEFAULT_APP_SETTINGS))
+            self._apply_runtime_settings()
+            return _ok(dict(self._settings), "🔄 সব সেটিংস ডিফল্টে রিসেট করা হয়েছে!")
+        except Exception as e:
+            return _err(e)
+
+    def pick_save_dir_dialog(self) -> dict:
+        try:
+            if not self._window:
+                raise ADBError("Window ready নয়।")
+            import webview
+
+            folders = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+            if not folders:
+                return _ok(None, "Cancelled")
+            return _ok(folders[0], f"📂 Save folder selected: {folders[0]}")
+        except Exception as e:
+            return _err(e)
+
+    def open_data_folder(self) -> dict:
+        try:
+            target = self._save_root()
+            os.makedirs(target, exist_ok=True)
+            if os.name == "nt":
+                os.startfile(target)
+            else:
+                subprocess.Popen(["xdg-open", target])
+            return _ok(target, f"📂 ফোল্ডার ওপেন হয়েছে: {target}")
+        except Exception as e:
+            return _err(e)
+
+    def clear_app_caches(self) -> dict:
+        try:
+            n = len(self._device_meta_cache)
+            self._device_meta_cache.clear()
+            return _ok({"cleared_devices": n}, f"🧹 ক্যাশ ক্লিয়ার হয়েছে ({n} cached device meta)।")
+        except Exception as e:
+            return _err(e)
+
+    def check_environment(self) -> dict:
+        try:
+            self._apply_runtime_settings()
+
+            def _ver(cmd: List[str]) -> str:
+                try:
+                    out = subprocess.check_output(
+                        cmd,
+                        text=True,
+                        errors="replace",
+                        timeout=6,
+                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                    )
+                    return out.strip().splitlines()[0] if out.strip() else "OK"
+                except Exception as exc:
+                    return f"❌ Not found ({exc})"
+
+            adb_bin = ADB.BINARY or "adb"
+            scrcpy_bin = self._scrcpy_bin or "scrcpy"
+            adb_v = _ver([adb_bin, "version"])
+            scrcpy_v = _ver([scrcpy_bin, "--version"])
+            py_v = f"Python {sys.version.split()[0]}"
+            info = (
+                f"ADB ({adb_bin}): {adb_v}\n"
+                f"scrcpy ({scrcpy_bin}): {scrcpy_v}\n"
+                f"Runtime: {py_v} ({'Frozen Nuitka EXE' if _IS_FROZEN else 'Source'})\n"
+                f"App Data Dir: {BASE_DIR}\n"
+                f"Save Dir: {self._save_root()}"
+            )
+            return _ok({"adb": adb_v, "scrcpy": scrcpy_v, "summary": info}, "🔍 Environment check সম্পন্ন!")
+        except Exception as e:
+            return _err(e)
+
+    def export_settings_dialog(self) -> dict:
+        try:
+            if not self._window:
+                raise ADBError("Window ready নয়।")
+            import webview
+
+            dst = self._window.create_file_dialog(
+                webview.FileDialog.SAVE,
+                save_filename="adb_control_pro_settings.json",
+                file_types=("JSON Files (*.json)",),
+            )
+            if not dst:
+                return _ok(None, "Cancelled")
+            path = dst[0] if isinstance(dst, (list, tuple)) else dst
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(self._settings, f, indent=2, ensure_ascii=False)
+            return _ok(path, f"📤 সেটিংস এক্সপোর্ট হয়েছে: {os.path.basename(path)}")
+        except Exception as e:
+            return _err(e)
+
+    def import_settings_dialog(self) -> dict:
+        try:
+            if not self._window:
+                raise ADBError("Window ready নয়।")
+            import webview
+
+            paths = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("JSON Files (*.json)",))
+            if not paths:
+                return _ok(None, "Cancelled")
+            with open(paths[0], "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if not isinstance(loaded, dict):
+                raise ADBError("সঠিক JSON সেটিংস ফাইল নয়।")
+            self._settings = self._settings_store.save(loaded)
+            self._apply_runtime_settings()
+            return _ok(dict(self._settings), "📥 সেটিংস ইম্পোর্ট ও অ্যাপ্লাই হয়েছে!")
+        except Exception as e:
+            return _err(e)
+
     def take_screenshot(self) -> dict:
         try:
             self._require_device()
-            shots_dir = os.path.join(BASE_DIR, "screenshots")
+            shots_dir = os.path.join(self._save_root(), "screenshots")
             os.makedirs(shots_dir, exist_ok=True)
             fname = f"shot_{time.strftime('%Y%m%d_%H%M%S')}.png"
             local_path = os.path.join(shots_dir, fname)
             self._adb.screenshot(local_path)
-            copied = self._copy_image_to_clipboard(local_path)
+            copied = self._copy_image_to_clipboard(local_path) if self._settings.get("screenshot_auto_copy", True) else False
             with open(local_path, "rb") as f:
                 b64 = base64.b64encode(f.read()).decode("ascii")
             msg = f"📸 স্ক্রিনশট সেভ ও পিসি ক্লিপবোর্ডে কপি হয়েছে: {fname}" if copied else f"📸 স্ক্রিনশট সেভ হয়েছে: {fname}"
@@ -889,18 +1808,179 @@ class ADBWebAPI:
             return _err(e)
 
     # ─────────────────────────── Screen Share, Camera, HID & Virtual Display ───────────────────────────
-    def _spawn_scrcpy(self, extra_args: List[str], title: str) -> dict:
-        self._require_device()
-        args = ["scrcpy", "-s", self._adb.serial] + extra_args
-        subprocess.Popen(
-            args,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
+    def _restore_all_silent_sessions(self) -> None:
+        """Restores muted phone audio streams on app exit if any silent scrcpy session was still active."""
+        with self._silent_lock:
+            items = list(self._silent_sessions.items())
+            self._silent_sessions.clear()
+        for serial, info in items:
+            try:
+                snap = info.get("snapshot") or {}
+                if snap:
+                    ADB(serial=serial, timeout=6).restore_phone_audio(snap)
+            except Exception:
+                pass
+
+    def _acquire_phone_silence(self, pinned: ADB) -> None:
+        """Mutes all phone audio streams once per serial (reference-counted across concurrent windows)."""
+        serial = pinned.serial
+        with self._silent_lock:
+            entry = self._silent_sessions.get(serial)
+            if entry is not None:
+                entry["count"] += 1
+                need_snapshot = False
+            else:
+                self._silent_sessions[serial] = {"count": 1, "snapshot": {}}
+                need_snapshot = True
+        try:
+            snap = pinned.mute_phone_total()
+            if need_snapshot:
+                with self._silent_lock:
+                    if serial in self._silent_sessions:
+                        self._silent_sessions[serial]["snapshot"] = snap
+        except Exception:
+            pass
+
+    def _release_phone_silence(self, serial: str) -> None:
+        """Restores the phone's saved volumes once the last silent scrcpy window for that serial exits."""
+        snap_to_restore: Optional[Dict[int, int]] = None
+        with self._silent_lock:
+            entry = self._silent_sessions.get(serial)
+            if entry is None:
+                return
+            entry["count"] -= 1
+            if entry["count"] <= 0:
+                snap_to_restore = entry.get("snapshot") or {}
+                self._silent_sessions.pop(serial, None)
+        if snap_to_restore:
+            try:
+                ADB(serial=serial, timeout=8).restore_phone_audio(snap_to_restore)
+            except Exception:
+                pass
+
+    def _release_all_touch_locks(self) -> None:
+        """Releases all active physical touchscreen grabs on app exit."""
+        with self._touch_lock_lock:
+            items = list(self._touch_lock_sessions.items())
+            self._touch_lock_sessions.clear()
+        for _serial, info in items:
+            self._stop_touch_lock_handle(info.get("handle"))
+
+    @staticmethod
+    def _stop_touch_lock_handle(handle: Optional[dict]) -> None:
+        if not handle:
+            return
+        proc = handle.get("proc")
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=1.5)
+        except Exception:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    def _acquire_touch_lock(self, pinned: ADB) -> str:
+        """Acquires a reference-counted kernel EVIOCGRAB touch lock for the device."""
+        serial = pinned.serial
+        with self._touch_lock_lock:
+            entry = self._touch_lock_sessions.get(serial)
+            if entry is not None:
+                proc = (entry.get("handle") or {}).get("proc")
+                if proc is not None and proc.poll() is None:
+                    entry["count"] += 1
+                    return entry["handle"].get("device", "")
+                self._touch_lock_sessions.pop(serial, None)
+
+        handle = pinned.start_physical_touch_lock()
+        with self._touch_lock_lock:
+            self._touch_lock_sessions[serial] = {"count": 1, "handle": handle}
+        return handle.get("device", "")
+
+    def _release_touch_lock(self, serial: str) -> None:
+        """Releases the device's physical touch lock once its last locked scrcpy window exits."""
+        handle_to_stop: Optional[dict] = None
+        with self._touch_lock_lock:
+            entry = self._touch_lock_sessions.get(serial)
+            if entry is None:
+                return
+            entry["count"] -= 1
+            if entry["count"] <= 0:
+                handle_to_stop = entry.get("handle")
+                self._touch_lock_sessions.pop(serial, None)
+        if handle_to_stop:
+            self._stop_touch_lock_handle(handle_to_stop)
+
+    def _spawn_scrcpy(
+        self,
+        extra_args: List[str],
+        title: str,
+        total_silent: bool = False,
+        lock_touch: bool = False,
+    ) -> dict:
+        pinned = self._pinned_adb()
+        serial = pinned.serial
+        final_args = list(extra_args)
+        if total_silent and "--no-audio" not in final_args:
+            final_args.append("--no-audio")
+
+        locked_dev = ""
+        if lock_touch:
+            locked_dev = self._acquire_touch_lock(pinned)
+
+        if total_silent:
+            try:
+                self._acquire_phone_silence(pinned)
+            except Exception:
+                if lock_touch:
+                    self._release_touch_lock(serial)
+                raise
+
+        args = [self._get_live_scrcpy_bin(), "-s", serial] + final_args
+        try:
+            proc = subprocess.Popen(
+                args,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=build_scrcpy_env(ADB.BINARY),
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+        except Exception:
+            if total_silent:
+                self._release_phone_silence(serial)
+            if lock_touch:
+                self._release_touch_lock(serial)
+            raise
+
+        if total_silent or lock_touch:
+            def _watcher(p=proc, s=serial, do_silent=total_silent, do_lock=lock_touch):
+                try:
+                    p.wait()
+                finally:
+                    if do_lock:
+                        self._release_touch_lock(s)
+                    if do_silent:
+                        self._release_phone_silence(s)
+
+            threading.Thread(target=_watcher, daemon=True).start()
+            notes = []
+            if lock_touch:
+                notes.append(f"🔒 ফোনের ফিজিক্যাল টাচ লক ({locked_dev})")
+            if total_silent:
+                notes.append("🔇 ফোন+পিসি সাইলেন্ট")
+            return _ok(
+                " ".join(args),
+                f"{title} চালু হয়েছে! ({' • '.join(notes)} — উইন্ডো বন্ধ করলেই অটো রিস্টোর হবে)",
+            )
         return _ok(" ".join(args), f"{title} চালু হয়েছে!")
 
-    def start_scrcpy(self, mode: str = "standard", custom_args: str = "") -> dict:
+    def start_scrcpy(self, mode: str = "standard", custom_args: str = "", lock_touch: bool = False) -> dict:
         try:
             if mode in ("cam_back", "cam_front"):
                 pinned = self._pinned_adb()
@@ -922,7 +2002,7 @@ class ADBWebAPI:
                 "standard": [],
                 "smooth": ["-m", "1024", "-b", "4M", "--max-fps", "60"],
                 "weak_wifi": ["-m", "720", "-b", "1M", "--max-fps", "25", "--video-buffer=100"],
-                "screen_off": ["-S", "-w"],
+                "screen_off": ["-S", "-w", "--no-audio"],
                 "always_top": ["-w", "--always-on-top"],
                 "read_only": ["-n"],
                 "hid": ["--no-video", "--no-audio", "--keyboard=uhid", "--mouse=uhid"],
@@ -934,12 +2014,14 @@ class ADBWebAPI:
                 extra = shlex.split(custom_args or "")
             else:
                 extra = presets.get(mode, [])
-            return self._spawn_scrcpy(extra, f"scrcpy ({mode})")
+            is_total_silent = mode == "screen_off"
+            apply_lock = bool(lock_touch) and mode not in ("cam_back", "cam_front", "mic_listen")
+            return self._spawn_scrcpy(extra, f"scrcpy ({mode})", total_silent=is_total_silent, lock_touch=apply_lock)
         except Exception as e:
             return _err(e)
 
     def start_screen_off_scrcpy(self, opts: Optional[dict] = None) -> dict:
-        """Launches scrcpy in Screen-Off (-S) mode with configurable Resolution, FPS, Bitrate, Audio & Codec."""
+        """Launches scrcpy in Screen-Off (-S) mode with configurable Resolution, FPS, Bitrate, Audio (including Total Silent Phone+PC), Codec & Optional Physical Touch Lock."""
         try:
             cfg = opts if isinstance(opts, dict) else {}
             args: List[str] = ["-S"]
@@ -956,8 +2038,9 @@ class ADBWebAPI:
             if bitrate:
                 args += ["-b", bitrate]
 
-            audio = str(cfg.get("audio") or "off").strip()
-            if audio == "off":
+            audio = str(cfg.get("audio") or "silent_all").strip()
+            total_silent = audio == "silent_all"
+            if audio in ("silent_all", "off"):
                 args.append("--no-audio")
             elif audio in ("64K", "128K", "192K"):
                 args.append(f"--audio-bit-rate={audio}")
@@ -976,7 +2059,12 @@ class ADBWebAPI:
                 args.append("-n")
 
             res_lbl = f"{res}p" if res.isdigit() else "Original"
-            return self._spawn_scrcpy(args, f"Screen-Off Mirror ({res_lbl} • {fps}fps • {bitrate})")
+            return self._spawn_scrcpy(
+                args,
+                f"Screen-Off Mirror ({res_lbl} • {fps}fps • {bitrate})",
+                total_silent=total_silent,
+                lock_touch=bool(cfg.get("lock_touch", False)),
+            )
         except Exception as e:
             return _err(e)
 
@@ -1431,7 +2519,7 @@ class ADBWebAPI:
         try:
             self._require_device()
             n = max(2, min(int(count or 3), 10))
-            shots_dir = os.path.join(BASE_DIR, "screenshots")
+            shots_dir = os.path.join(self._save_root(), "screenshots")
             os.makedirs(shots_dir, exist_ok=True)
             saved = []
             for i in range(1, n + 1):
@@ -1449,7 +2537,7 @@ class ADBWebAPI:
         try:
             self._require_device()
             sec = max(2, min(int(seconds or 10), 180))
-            rec_dir = os.path.join(BASE_DIR, "recordings")
+            rec_dir = os.path.join(self._save_root(), "recordings")
             os.makedirs(rec_dir, exist_ok=True)
             fname = f"screen_{time.strftime('%Y%m%d_%H%M%S')}.mp4"
             lp = os.path.join(rec_dir, fname)
@@ -1732,11 +2820,13 @@ class ADBWebAPI:
             devs = [d["serial"] for d in ADB.list_devices() if d.get("state") == "device"]
             if not devs:
                 raise ADBError("কোনো অনলাইন ডিভাইস নেই।")
+            scrcpy_bin = self._get_live_scrcpy_bin()
             for s in devs:
                 subprocess.Popen(
-                    ["scrcpy", "-s", s],
+                    [scrcpy_bin, "-s", s],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    env=build_scrcpy_env(ADB.BINARY),
                     creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 )
             return _ok(f"Launched for: {', '.join(devs)}", f"📱📱 {len(devs)}টি ডিভাইসে scrcpy চালু হয়েছে!")
@@ -1746,7 +2836,7 @@ class ADBWebAPI:
     def scrcpy_record_dialog(self) -> dict:
         try:
             self._require_device()
-            rec_dir = os.path.join(BASE_DIR, "recordings")
+            rec_dir = os.path.join(self._save_root(), "recordings")
             os.makedirs(rec_dir, exist_ok=True)
             fname = f"scrcpy_{time.strftime('%Y%m%d_%H%M%S')}.mp4"
             lp = os.path.join(rec_dir, fname)
@@ -1761,7 +2851,7 @@ class ADBWebAPI:
             sdk_s = pinned.shell("getprop ro.build.version.sdk", check=False, timeout=5).strip()
             if sdk_s.isdigit() and int(sdk_s) < 30:
                 raise ADBError("মাইক্রোফোন অডিও রেকর্ডিংয়ের জন্য Android 11 (API 30)+ প্রয়োজন।")
-            rec_dir = os.path.join(BASE_DIR, "recordings")
+            rec_dir = os.path.join(self._save_root(), "recordings")
             os.makedirs(rec_dir, exist_ok=True)
             fname = f"mic_{time.strftime('%Y%m%d_%H%M%S')}.opus"
             lp = os.path.join(rec_dir, fname)
@@ -1787,7 +2877,7 @@ class ADBWebAPI:
     def check_scrcpy(self) -> dict:
         try:
             out = subprocess.check_output(
-                ["scrcpy", "--version"],
+                [self._get_live_scrcpy_bin(), "--version"],
                 text=True,
                 errors="replace",
                 timeout=6,
@@ -2034,9 +3124,11 @@ class ADBWebAPI:
 
     def set_timeout(self, sec: int) -> dict:
         try:
-            val = max(5, min(int(sec or 30), 600))
+            val = max(5, min(int(sec or 30), 300))
+            self._settings["adb_timeout"] = val
+            self._settings = self._settings_store.save(self._settings)
             self._adb.timeout = val
-            return _ok(val, f"Command Timeout সেট হয়েছে: {val}s")
+            return _ok(val, f"Command Timeout সেভ হয়েছে: {val}s")
         except Exception as e:
             return _err(e)
 
@@ -2088,9 +3180,24 @@ class ADBWebAPI:
     def scan_connect_5555(self, port: int = 5555) -> dict:
         try:
             p = int(port or 5555)
-            found = scan_subnet_port(port=p, timeout=0.9)
+            # Scan BOTH mDNS (Android 11+ Wireless Debugging random ports) AND subnet port 5555 in parallel!
+            mdns_found: List[str] = []
+            t_mdns = threading.Thread(target=lambda: mdns_found.extend(discover_mdns_targets(timeout=3.5)), daemon=True)
+            t_mdns.start()
+            tcp_found = scan_subnet_port(port=p, timeout=0.9)
+            t_mdns.join(timeout=4.5)
+
+            found: List[str] = []
+            seen: set = set()
+            for tgt in mdns_found + tcp_found:
+                if tgt not in seen:
+                    seen.add(tgt)
+                    found.append(tgt)
             if not found:
-                raise ADBError(f"লোকাল নেটওয়ার্কে পোর্ট {p} খোলা আছে এমন কোনো ফোন পাওয়া যায়নি।")
+                raise ADBError(
+                    f"লোকাল নেটওয়ার্কে Wireless Debugging (mDNS) বা পোর্ট {p} খোলা আছে এমন কোনো ফোন পাওয়া যায়নি।\n"
+                    f"ফোনে Wireless Debugging অন আছে কিনা (বা ADB Companion অ্যাপে '⚡ Heal & Enable Now') চেক করুন।"
+                )
             online_before = {d["serial"] for d in ADB.list_devices() if d.get("state") == "device"}
             connected = []
             for target in found:
@@ -2102,7 +3209,7 @@ class ADBWebAPI:
                     self._watchdog.remember_device(target)
                     connected.append(target)
             if not connected:
-                raise ADBError(f"পাওয়া গেছে ({', '.join(found)}), কিন্তু adb connect সফল হয়নি।")
+                raise ADBError(f"পাওয়া গেছে ({', '.join(found)}), কিন্তু adb connect সফল হয়নি (ডিভাইস পেয়ার্ড বা অনলাইন আছে কিনা দেখুন)।")
             # Keep user's active device if still online; otherwise select the first newly connected phone
             if not self._adb.serial or self._adb.serial not in online_before:
                 self._adb.serial = connected[0]
@@ -2174,9 +3281,14 @@ class ADBWebAPI:
             self._macro_stop_event.set()
         if self._auto_sync_stop:
             self._auto_sync_stop.set()
+        if self._install_cancel:
+            self._install_cancel.set()
         self._watchdog.stop()
         self.stop_live_logcat()
         self.stop_qr_pairing()
+        self._cleanup_network_capture()
+        self._release_all_touch_locks()
+        self._restore_all_silent_sessions()
 
 
 def main():

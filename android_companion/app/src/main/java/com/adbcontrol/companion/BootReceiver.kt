@@ -11,20 +11,29 @@ class BootReceiver : BroadcastReceiver() {
         if (
             action == Intent.ACTION_BOOT_COMPLETED ||
             action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
-            action == Intent.ACTION_MY_PACKAGE_REPLACED
+            action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            action == "android.intent.action.QUICKBOOT_POWERON" ||
+            action == "com.htc.intent.action.QUICKBOOT_POWERON"
         ) {
-            SelfHealEngine.appendLog(context, "System event: $action")
-            if (SelfHealEngine.isMasterEnabled(context)) {
-                SelfHealEngine.heal(context, "Boot")
-                HealWorker.ensureScheduled(context)
-                HealAlarmReceiver.scheduleNext(context, 30_000L)
+            val pending = goAsync()
+            Thread {
                 try {
-                    val svc = Intent(context, WatchdogService::class.java)
-                    ContextCompat.startForegroundService(context, svc)
-                } catch (e: Exception) {
-                    SelfHealEngine.appendLog(context, "Service start deferred: ${e.message}")
+                    SelfHealEngine.appendLog(context, "System event: $action")
+                    if (SelfHealEngine.isMasterEnabled(context)) {
+                        SelfHealEngine.heal(context, "Boot")
+                        HealWorker.ensureScheduled(context)
+                        HealAlarmReceiver.scheduleNext(context, 30_000L)
+                        try {
+                            val svc = Intent(context, WatchdogService::class.java)
+                            ContextCompat.startForegroundService(context, svc)
+                        } catch (e: Exception) {
+                            SelfHealEngine.appendLog(context, "Service start deferred: ${e.message}")
+                        }
+                    }
+                } finally {
+                    pending.finish()
                 }
-            }
+            }.start()
         }
     }
 }

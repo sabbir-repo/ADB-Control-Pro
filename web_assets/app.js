@@ -12,6 +12,37 @@ const state = {
   primaryPhone: "",
   lastSimSerial: "",
   profiles: [],
+  settings: {
+    theme: "emerald",
+    compact_ui: false,
+    start_page: "remote",
+    console_open: true,
+    toast_ms: 3000,
+    adb_timeout: 30,
+    auto_start_watchdog: true,
+    watchdog_keepalive: true,
+    telemetry_interval_sec: 12,
+    default_tcpip_port: 5555,
+    auto_detect_sim: true,
+    soff_res: "720",
+    soff_fps: "30",
+    soff_bitrate: "2M",
+    soff_audio: "silent_all",
+    soff_codec: "h264",
+    soff_stay_awake: true,
+    soff_power_off_close: false,
+    soff_always_top: false,
+    soff_read_only: false,
+    screenshot_auto_copy: true,
+    save_dir: "",
+    explorer_home: "/sdcard",
+    hover_preview_enabled: true,
+    hover_preview_delay_ms: 1000,
+    hover_preview_max_mb: 5,
+    confirm_delete: true,
+    adb_path: "adb",
+    scrcpy_path: "scrcpy",
+  },
   macros: {},
   macroSteps: [],
   recording: false,
@@ -61,12 +92,13 @@ function toast(msg, isErr = false) {
   t.className = "toast" + (isErr ? " err" : "");
   t.textContent = (isErr ? "❌ " : "✔ ") + msg;
   stack.appendChild(t);
+  const dur = Math.max(1000, Number((state.settings && state.settings.toast_ms) || 3000));
   setTimeout(() => {
     t.style.opacity = "0";
     t.style.transform = "translateX(20px)";
     t.style.transition = "all 0.25s ease";
     setTimeout(() => t.remove(), 260);
-  }, 3000);
+  }, dur);
 }
 
 async function callApi(fnName, args = [], label = "", showToast = true, logErrors = true) {
@@ -101,8 +133,16 @@ function switchPage(pageId, btn) {
   if (pageId === "dev") {
     loadProfiles();
     if (typeof renderBatteryGraph === "function") renderBatteryGraph();
+    const portsPane = document.getElementById("dev-ports");
+    if (portsPane && portsPane.style.display !== "none") loadPortRules(false);
+    const netPane = document.getElementById("dev-netcap");
+    if (netPane && netPane.style.display !== "none") initNetcapTab();
   }
   if (pageId === "macro") loadMacros();
+  if (pageId === "settings") {
+    loadAppSettings(false);
+    refreshToolsStatus();
+  }
 }
 
 function switchComms(sub, btn) {
@@ -121,19 +161,28 @@ function switchDevTab(sub, btn) {
   const wrap = btn ? btn.closest(".subtabs") : null;
   if (wrap) wrap.querySelectorAll(".subtab-btn").forEach((b) => b.classList.remove("active"));
   if (btn) btn.classList.add("active");
-  ["monitor", "shell", "profiles"].forEach((k) => {
+  ["monitor", "shell", "ports", "netcap", "profiles"].forEach((k) => {
     const el = document.getElementById("dev-" + k);
     if (el) el.style.display = k === sub ? "flex" : "none";
   });
   if (sub === "profiles") loadProfiles();
+  if (sub === "ports") loadPortRules();
+  if (sub === "netcap") initNetcapTab();
   if (sub === "monitor" && typeof renderBatteryGraph === "function") renderBatteryGraph();
 }
 
-function setTheme(name, dotEl) {
+function setTheme(name, dotEl, persistToBackend = true) {
   document.body.setAttribute("data-theme", name);
   localStorage.setItem("adb_theme", name);
   document.querySelectorAll(".theme-dot").forEach((d) => d.classList.remove("active"));
-  if (dotEl) dotEl.classList.add("active");
+  const targetDot = dotEl || document.querySelector(`.theme-dot[data-theme="${name}"]`);
+  if (targetDot) targetDot.classList.add("active");
+  const selTheme = document.getElementById("set-theme");
+  if (selTheme) selTheme.value = name;
+  if (state.settings) state.settings.theme = name;
+  if (persistToBackend && window.pywebview && window.pywebview.api && window.pywebview.api.save_settings) {
+    callApi("save_settings", [{ theme: name }], "", false, false);
+  }
 }
 
 function toggleConsole() {
@@ -142,9 +191,28 @@ function toggleConsole() {
 function clearConsole() {
   document.getElementById("console-body").innerHTML = "";
 }
+function _getConsoleSelectedText() {
+  const body = document.getElementById("console-body");
+  if (!body || !window.getSelection) return "";
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return "";
+  const txt = sel.toString();
+  if (!txt) return "";
+  const aIn = sel.anchorNode && body.contains(sel.anchorNode);
+  const fIn = sel.focusNode && body.contains(sel.focusNode);
+  return aIn || fIn ? txt : "";
+}
 function copyConsole() {
-  navigator.clipboard.writeText(document.getElementById("console-body").innerText || "");
-  toast("Console copied!");
+  const selected = _getConsoleSelectedText();
+  if (selected) {
+    navigator.clipboard.writeText(selected);
+    toast("📋 সিলেক্টেড কনসোল টেক্সট কপি হয়েছে!");
+    return;
+  }
+  const allTxt = document.getElementById("console-body")?.innerText || "";
+  if (!allTxt.trim()) return toast("কনসোল খালি আছে।", true);
+  navigator.clipboard.writeText(allTxt);
+  toast("📋 পুরো কনসোল কপি হয়েছে!");
 }
 
 /* ─── Devices & Live Telemetry HUD ─── */
@@ -171,6 +239,22 @@ function clearDeviceScopedUI() {
   if (state.explorerSelectedSet) state.explorerSelectedSet.clear();
   state.explorerAnchorIdx = -1;
   state._expFiltered = [];
+  state.explorerClipboard = { mode: "", paths: [] };
+  state.explorerHistory = [];
+  state.explorerHistIdx = -1;
+  state.searchResults = [];
+  state.portRules = [];
+  if (typeof _syncClipboardUI === "function") _syncClipboardUI();
+  if (typeof _updateExpNavUI === "function") _updateExpNavUI();
+  if (typeof _syncExplorerSelectionUI === "function") _syncExplorerSelectionUI();
+  const expCrumbs = document.getElementById("exp-breadcrumbs");
+  if (expCrumbs) expCrumbs.innerHTML = "";
+  const searchWrap = document.getElementById("exp-search-results-wrap");
+  if (searchWrap) searchWrap.style.display = "none";
+  const portsTb = document.getElementById("ports-tbody");
+  if (portsTb) portsTb.innerHTML = "";
+  const portsCnt = document.getElementById("ports-count");
+  if (portsCnt) portsCnt.textContent = "0 rules";
   const expTbody = document.getElementById("exp-tbody");
   if (expTbody) expTbody.innerHTML = "";
   const expCount = document.getElementById("exp-count");
@@ -199,6 +283,8 @@ function clearDeviceScopedUI() {
   if (expRootJumps) expRootJumps.style.display = "none";
   const shellRoot = document.getElementById("shell-root");
   if (shellRoot) shellRoot.checked = false;
+  const lockTouch = document.getElementById("scrcpy-lock-touch");
+  if (lockTouch) lockTouch.checked = false;
   const simCards = document.getElementById("sim-cards");
   if (simCards) simCards.innerHTML = `<div class="muted">🔄 SIM তথ্য লোড হচ্ছে...</div>`;
   const commsSim = document.getElementById("comms-sim-strip");
@@ -222,6 +308,7 @@ async function refreshDevices(skipTelemetry = false) {
     if (!data) return;
     const sel = document.getElementById("device-select");
     const prevSelected = state.selectedSerial || sel.value || "";
+    state.onlineDevices = (data.devices || []).filter((d) => d.state === "device");
     sel.innerHTML = "";
     if (!data.devices.length) {
       sel.innerHTML = `<option value="">No Devices Found</option>`;
@@ -242,7 +329,7 @@ async function refreshDevices(skipTelemetry = false) {
     if (!skipTelemetry) {
       await refreshTelemetry();
     }
-    if (nextSelected && state.lastSimSerial !== nextSelected) {
+    if (nextSelected && state.lastSimSerial !== nextSelected && state.settings.auto_detect_sim !== false) {
       loadPhoneNumbers(true);
     }
   } finally {
@@ -259,7 +346,12 @@ async function onSelectDevice() {
     state.selectedSerial = serial;
   }
   await refreshTelemetry();
-  if (serial) loadPhoneNumbers(true);
+  if (serial && state.settings.auto_detect_sim !== false) loadPhoneNumbers(true);
+  const devPage = document.getElementById("page-dev");
+  const portsPane = document.getElementById("dev-ports");
+  if (devPage && devPage.classList.contains("active") && portsPane && portsPane.style.display !== "none") {
+    loadPortRules(false);
+  }
 }
 
 async function refreshTelemetry() {
@@ -456,6 +548,89 @@ function _syncExplorerSelectionUI() {
   const selSuffix = selectedItems.length > 0 ? ` • ${selectedItems.length} selected` : "";
   const cntEl = document.getElementById("exp-count");
   if (cntEl) cntEl.textContent = `${list.length} / ${state.explorerEntries.length} items${selSuffix}`;
+
+  // Dynamic Contextual Action Bar — smoothly shown ONLY when 1+ items are selected!
+  const selBar = document.getElementById("exp-sel-bar");
+  const selBadge = document.getElementById("exp-sel-badge");
+  const btnRen = document.getElementById("btn-sel-rename");
+  const btnPrev = document.getElementById("btn-sel-preview");
+  if (selBar) {
+    if (selectedItems.length > 0) {
+      selBar.classList.add("open");
+      if (selBadge) selBadge.textContent = `${selectedItems.length} selected`;
+      const single = selectedItems.length === 1 ? selectedItems[0] : null;
+      if (btnRen) btnRen.style.display = single ? "inline-flex" : "none";
+      if (btnPrev) btnPrev.style.display = (single && single.type !== "dir" && isImageName(single.name)) ? "inline-flex" : "none";
+    } else {
+      selBar.classList.remove("open");
+    }
+  }
+}
+
+function explorerClearSelection() {
+  state.explorerSelectedSet.clear();
+  state.explorerAnchorIdx = -1;
+  _syncExplorerSelectionUI();
+}
+
+state.explorerClipboard = { mode: "", paths: [] };
+state.explorerHistory = [];
+state.explorerHistIdx = -1;
+state.editingTextPath = "";
+state.propPath = "";
+
+function _updateExpNavUI() {
+  const bBack = document.getElementById("btn-exp-back");
+  const bFwd = document.getElementById("btn-exp-fwd");
+  if (bBack) bBack.disabled = state.explorerHistIdx <= 0;
+  if (bFwd) bFwd.disabled = state.explorerHistIdx < 0 || state.explorerHistIdx >= state.explorerHistory.length - 1;
+}
+
+state._crumbPaths = [];
+
+function _renderBreadcrumbs(pathStr) {
+  const box = document.getElementById("exp-breadcrumbs");
+  if (!box) return;
+  const clean = (pathStr || "/").replace(/\/+$/, "") || "/";
+  const parts = clean === "/" ? [] : clean.split("/").filter(Boolean);
+  let acc = "";
+  state._crumbPaths = ["/"];
+  const crumbs = [`<span class="exp-crumb mono" onclick="explorerCrumbIdx(0)">/</span>`];
+  for (const part of parts) {
+    acc += "/" + part;
+    const idx = state._crumbPaths.length;
+    state._crumbPaths.push(acc);
+    crumbs.push(`<span class="muted">›</span><span class="exp-crumb mono" onclick="explorerCrumbIdx(${idx})">${esc(part)}</span>`);
+  }
+  box.innerHTML = crumbs.join("");
+}
+
+function explorerCrumbIdx(idx) {
+  const p = (state._crumbPaths || [])[idx];
+  if (p) explorerGo(p);
+}
+
+function _syncClipboardUI() {
+  const clip = state.explorerClipboard || { mode: "", paths: [] };
+  const bar = document.getElementById("exp-clip-bar");
+  const badge = document.getElementById("exp-clip-badge");
+  const btnPaste = document.getElementById("btn-exp-paste");
+  const hasItems = !!(clip.mode && clip.paths && clip.paths.length);
+  if (bar) bar.style.display = hasItems ? "flex" : "none";
+  if (badge && hasItems) {
+    const ico = clip.mode === "cut" ? "✂️ Cut" : "📄 Copied";
+    badge.textContent = `${ico}: ${clip.paths.length} item${clip.paths.length > 1 ? "s" : ""}`;
+  }
+  if (btnPaste) {
+    btnPaste.style.display = hasItems ? "inline-flex" : "none";
+    btnPaste.disabled = !hasItems;
+  }
+}
+
+function explorerClearClipboard() {
+  state.explorerClipboard = { mode: "", paths: [] };
+  _syncClipboardUI();
+  renderExplorer();
 }
 
 function _isExplorerRoot() {
@@ -468,9 +643,10 @@ function onToggleExplorerRoot() {
   const cur = document.getElementById("exp-path")?.value || (on ? "/" : "/sdcard");
   explorerGo(cur);
 }
-async function explorerGo(dirPath) {
+async function explorerGo(dirPath, pushHist = true) {
+  hideExpCtxMenu();
   const useRoot = _isExplorerRoot();
-  const data = await callApi("list_dir", [dirPath || "/sdcard", useRoot], "", false);
+  const data = await callApi("list_dir", [dirPath || (state.settings && state.settings.explorer_home) || "/sdcard", useRoot], "", false);
   if (!data) return;
   document.getElementById("exp-path").value = data.path;
   document.getElementById("exp-filter").value = "";
@@ -478,7 +654,28 @@ async function explorerGo(dirPath) {
   state.explorerSelected = null;
   state.explorerSelectedSet.clear();
   state.explorerAnchorIdx = -1;
+  if (pushHist) {
+    const curHist = state.explorerHistory[state.explorerHistIdx];
+    if (curHist !== data.path) {
+      state.explorerHistory = state.explorerHistory.slice(0, state.explorerHistIdx + 1);
+      state.explorerHistory.push(data.path);
+      if (state.explorerHistory.length > 40) state.explorerHistory.shift();
+      state.explorerHistIdx = state.explorerHistory.length - 1;
+    }
+  }
+  _updateExpNavUI();
+  _renderBreadcrumbs(data.path);
   renderExplorer();
+}
+function explorerBack() {
+  if (state.explorerHistIdx <= 0) return;
+  state.explorerHistIdx -= 1;
+  explorerGo(state.explorerHistory[state.explorerHistIdx], false);
+}
+function explorerForward() {
+  if (state.explorerHistIdx >= state.explorerHistory.length - 1) return;
+  state.explorerHistIdx += 1;
+  explorerGo(state.explorerHistory[state.explorerHistIdx], false);
 }
 function explorerUp() {
   const cur = (document.getElementById("exp-path").value || "/sdcard").replace(/\/+$/, "");
@@ -486,26 +683,75 @@ function explorerUp() {
   const idx = cur.lastIndexOf("/");
   explorerGo(idx <= 0 ? "/" : cur.slice(0, idx));
 }
+
+function toggleExpSort(col) {
+  const sel = document.getElementById("exp-sort");
+  if (!sel) return;
+  const cur = sel.value || "latest";
+  if (col === "modified") sel.value = cur === "latest" ? "oldest" : "latest";
+  else if (col === "name") sel.value = cur === "name_asc" ? "name_desc" : "name_asc";
+  else if (col === "size") sel.value = cur === "size_desc" ? "size_asc" : "size_desc";
+  renderExplorer();
+}
+
+function _sortExplorerList(items) {
+  const mode = document.getElementById("exp-sort")?.value || "latest";
+  const icoName = document.getElementById("sort-ico-name");
+  const icoSize = document.getElementById("sort-ico-size");
+  const icoMod = document.getElementById("sort-ico-modified");
+  if (icoName) icoName.textContent = mode === "name_asc" ? "▲" : mode === "name_desc" ? "▼" : "";
+  if (icoSize) icoSize.textContent = mode === "size_asc" ? "▲" : mode === "size_desc" ? "▼" : "";
+  if (icoMod) icoMod.textContent = mode === "latest" ? "▼" : mode === "oldest" ? "▲" : "";
+
+  const cmp = (a, b) => {
+    if (mode === "latest") {
+      const m = String(b.modified || "").localeCompare(String(a.modified || ""));
+      return m !== 0 ? m : (a.order || 0) - (b.order || 0);
+    }
+    if (mode === "oldest") {
+      const m = String(a.modified || "").localeCompare(String(b.modified || ""));
+      return m !== 0 ? m : (b.order || 0) - (a.order || 0);
+    }
+    if (mode === "name_asc") return String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" });
+    if (mode === "name_desc") return String(b.name || "").localeCompare(String(a.name || ""), undefined, { sensitivity: "base" });
+    if (mode === "size_desc") return (b.size_bytes || 0) - (a.size_bytes || 0);
+    if (mode === "size_asc") return (a.size_bytes || 0) - (b.size_bytes || 0);
+    return 0;
+  };
+  const dirs = items.filter((x) => x.type === "dir").sort(cmp);
+  const files = items.filter((x) => x.type !== "dir").sort(cmp);
+  return dirs.concat(files);
+}
+
 function renderExplorer() {
   onExpHoverLeave();
   const q = (document.getElementById("exp-filter").value || "").toLowerCase();
   const tbody = document.getElementById("exp-tbody");
-  const list = state.explorerEntries.filter((e) => !q || e.name.toLowerCase().includes(q));
+  const filtered = state.explorerEntries.filter((e) => !q || e.name.toLowerCase().includes(q));
+  const list = _sortExplorerList(filtered);
   state._expFiltered = list;
   // Prune any selections no longer visible after filtering
   const visiblePaths = new Set(list.map((e) => e.path));
   for (const p of Array.from(state.explorerSelectedSet)) {
     if (!visiblePaths.has(p)) state.explorerSelectedSet.delete(p);
   }
+  const cutSet =
+    state.explorerClipboard && state.explorerClipboard.mode === "cut"
+      ? new Set(state.explorerClipboard.paths || [])
+      : new Set();
+
   tbody.innerHTML = list
     .map((e, i) => {
       const ico = fileIcon(e.name, e.type);
-      const selCls = state.explorerSelectedSet.has(e.path) ? ' class="selected"' : "";
+      const clsList = [];
+      if (state.explorerSelectedSet.has(e.path)) clsList.push("selected");
+      if (cutSet.has(e.path)) clsList.push("exp-cut-row");
+      const clsAttr = clsList.length ? ` class="${clsList.join(" ")}"` : "";
       const hoverAttrs =
         e.type !== "dir" && isImageName(e.name)
           ? ` onmouseenter="onExpHoverEnter(${i}, event)" onmousemove="onExpHoverMove(event)" onmouseleave="onExpHoverLeave()"`
           : "";
-      return `<tr data-idx="${i}"${selCls} onclick="selectExp(${i}, this, event)" ondblclick="dblClickExp(${i})"${hoverAttrs}>
+      return `<tr data-idx="${i}"${clsAttr} onclick="selectExp(${i}, this, event)" oncontextmenu="onExpContextMenu(${i}, event)" ondblclick="dblClickExp(${i})"${hoverAttrs}>
         <td>${ico} ${esc(e.name)}</td>
         <td class="mono muted">${esc(e.size)}</td>
         <td class="mono muted">${esc(e.modified)}</td>
@@ -513,6 +759,738 @@ function renderExplorer() {
     })
     .join("");
   _syncExplorerSelectionUI();
+  _syncClipboardUI();
+}
+
+/* ─── Explorer Copy / Cut / Paste / Duplicate / New File / Text Editor / Properties / Context Menu ─── */
+function explorerCopy() {
+  const sel = _getSelectedExpItems();
+  if (!sel.length) return toast("কপি করার জন্য কমপক্ষে ১টি ফাইল/ফোল্ডার সিলেক্ট করুন।", true);
+  state.explorerClipboard = { mode: "copy", paths: sel.map((it) => it.path) };
+  _syncClipboardUI();
+  renderExplorer();
+  toast(`📄 ${sel.length}টি আইটেম কপি হয়েছে — টার্গেট ফোল্ডারে গিয়ে Paste (Ctrl+V) করুন।`);
+}
+
+function explorerCut() {
+  const sel = _getSelectedExpItems();
+  if (!sel.length) return toast("কাট করার জন্য কমপক্ষে ১টি ফাইল/ফোল্ডার সিলেক্ট করুন।", true);
+  state.explorerClipboard = { mode: "cut", paths: sel.map((it) => it.path) };
+  _syncClipboardUI();
+  renderExplorer();
+  toast(`✂️ ${sel.length}টি আইটেম কাট হয়েছে — টার্গেট ফোল্ডারে গিয়ে Paste (Ctrl+V) করুন।`);
+}
+
+async function explorerPaste() {
+  const clip = state.explorerClipboard || { mode: "", paths: [] };
+  if (!clip.mode || !clip.paths.length) return toast("ক্লিপবোর্ডে কোনো ফাইল কপি/কাট করা নেই।", true);
+  const cur = (document.getElementById("exp-path").value || "/sdcard").trim() || "/sdcard";
+  const useRoot = _isExplorerRoot();
+  if (clip.mode === "copy") {
+    const res = await callApi("copy_paths", [clip.paths, cur, useRoot], `Copy → ${cur}`);
+    if (res !== null) explorerGo(cur, false);
+  } else {
+    const res = await callApi("move_paths", [clip.paths, cur, useRoot], `Move → ${cur}`);
+    if (res !== null) {
+      state.explorerClipboard = { mode: "", paths: [] };
+      _syncClipboardUI();
+      explorerGo(cur, false);
+    }
+  }
+}
+
+async function explorerDuplicate() {
+  const sel = _getSelectedExpItems();
+  if (!sel.length) return toast("ডুপ্লিকেট করার জন্য আইটেম সিলেক্ট করুন।", true);
+  const cur = (document.getElementById("exp-path").value || "/sdcard").trim() || "/sdcard";
+  const res = await callApi("copy_paths", [sel.map((it) => it.path), cur, _isExplorerRoot()], "Duplicate");
+  if (res !== null) explorerGo(cur, false);
+}
+
+async function explorerNewFile() {
+  const name = prompt("নতুন ফাইলের নাম লিখুন (যেমন: notes.txt বা config.json):");
+  if (!name || !name.trim()) return;
+  const cur = (document.getElementById("exp-path").value || "/sdcard").replace(/\/+$/, "");
+  const full = cur === "/" ? `/${name.trim()}` : `${cur}/${name.trim()}`;
+  const res = await callApi("write_text_file", [full, "", _isExplorerRoot()], `New File: ${name.trim()}`);
+  if (res !== null) explorerGo(cur || "/", false);
+}
+
+function isTextFileName(name) {
+  const low = String(name || "").toLowerCase();
+  if (["hosts", "build.prop", "fstab", "init.rc"].includes(low)) return true;
+  const ext = low.split(".").pop() || "";
+  return ["txt", "json", "xml", "log", "sh", "prop", "conf", "cfg", "ini", "csv", "md", "yml", "yaml", "html", "css", "js", "py", "kt", "java"].includes(ext);
+}
+
+async function explorerEditText() {
+  const sel = _getSelectedExpItems();
+  if (sel.length !== 1 || sel[0].type === "dir") {
+    return toast("টেক্সট দেখার/এডিট করার জন্য ঠিক ১টি ফাইল সিলেক্ট করুন।", true);
+  }
+  const item = sel[0];
+  const data = await callApi("read_text_file", [item.path, _isExplorerRoot()], `Read: ${item.name}`, false);
+  if (!data) return;
+  state.editingTextPath = item.path;
+  document.getElementById("text-edit-title").textContent = `📝 ${item.path}`;
+  document.getElementById("text-edit-body").value = data.content || "";
+  document.getElementById("text-edit-modal").classList.add("open");
+}
+
+async function saveRemoteTextFile() {
+  if (!state.editingTextPath) return;
+  const content = document.getElementById("text-edit-body").value || "";
+  const res = await callApi("write_text_file", [state.editingTextPath, content, _isExplorerRoot()], "Save File");
+  if (res !== null) {
+    document.getElementById("text-edit-modal").classList.remove("open");
+    const cur = document.getElementById("exp-path").value || "/sdcard";
+    explorerGo(cur, false);
+  }
+}
+
+async function explorerProperties() {
+  const sel = _getSelectedExpItems();
+  const target = sel.length ? sel[sel.length - 1].path : (document.getElementById("exp-path").value || "/sdcard");
+  const data = await callApi("path_info", [target, _isExplorerRoot()], "Properties", false);
+  if (!data) return;
+  state.propPath = data.path;
+  document.getElementById("prop-title").textContent = `ℹ️ Properties — ${data.name}`;
+  document.getElementById("prop-body").textContent =
+    `Path: ${data.path}\nDisk Usage: ${data.du_size || "-"}\nEntry: ${data.ls}\n\n${data.stat}`;
+  document.getElementById("prop-modal").classList.add("open");
+}
+
+function onExpContextMenu(i, e) {
+  e.preventDefault();
+  e.stopPropagation();
+  const list = state._expFiltered || [];
+  const item = list[i];
+  if (item && !state.explorerSelectedSet.has(item.path)) {
+    state.explorerSelectedSet.clear();
+    state.explorerSelectedSet.add(item.path);
+    state.explorerAnchorIdx = i;
+    _syncExplorerSelectionUI();
+  }
+  const menu = document.getElementById("exp-ctx-menu");
+  if (!menu) return;
+  menu.classList.add("open");
+  const mw = menu.offsetWidth || 200;
+  const mh = menu.offsetHeight || 310;
+  let x = e.clientX;
+  let y = e.clientY;
+  if (x + mw > window.innerWidth - 8) x = Math.max(8, window.innerWidth - mw - 8);
+  if (y + mh > window.innerHeight - 8) y = Math.max(8, window.innerHeight - mh - 8);
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+}
+
+function hideExpCtxMenu() {
+  const menu = document.getElementById("exp-ctx-menu");
+  if (menu) menu.classList.remove("open");
+}
+
+document.addEventListener("click", hideExpCtxMenu);
+
+function expCtxAction(act) {
+  hideExpCtxMenu();
+  const item = state.explorerSelected;
+  if (act === "open") {
+    if (!item) return;
+    if (item.type === "dir") explorerGo(item.path);
+    else if (isImageName(item.name)) explorerPreview();
+    else if (isTextFileName(item.name)) explorerEditText();
+    else explorerDownload();
+  } else if (act === "edit") explorerEditText();
+  else if (act === "copy") explorerCopy();
+  else if (act === "cut") explorerCut();
+  else if (act === "paste") explorerPaste();
+  else if (act === "duplicate") explorerDuplicate();
+  else if (act === "rename") explorerRename();
+  else if (act === "copypath") { if (item) copyText(item.path); }
+  else if (act === "download") explorerDownload();
+  else if (act === "beam") openBeamModal();
+  else if (act === "info") explorerProperties();
+  else if (act === "delete") explorerDelete();
+}
+
+/* ─── Deep Global File Search ─── */
+state.searchResults = [];
+state.beamPendingItems = [];
+state.portRules = [];
+
+function toggleDeepSearch(forceState) {
+  const drawer = document.getElementById("exp-search-drawer");
+  const btn = document.getElementById("btn-deep-search");
+  if (!drawer) return;
+  const open = typeof forceState === "boolean" ? forceState : !drawer.classList.contains("open");
+  drawer.classList.toggle("open", open);
+  if (btn) btn.classList.toggle("btn-blue", open);
+  if (open) {
+    const inp = document.getElementById("exp-search-q");
+    if (inp) setTimeout(() => inp.focus(), 60);
+  }
+}
+
+async function runDeepSearch() {
+  const q = (document.getElementById("exp-search-q")?.value || "").trim();
+  const scope = document.getElementById("exp-search-scope")?.value || "sdcard";
+  const ftype = document.getElementById("exp-search-type")?.value || "all";
+  const curPath = (document.getElementById("exp-path")?.value || "/sdcard").trim();
+  const rootDir = scope === "root" ? "/" : scope === "current" ? curPath : "/sdcard";
+  const useRoot = scope === "root" || _isExplorerRoot();
+
+  const meta = document.getElementById("exp-search-meta");
+  if (meta) meta.textContent = `⏳ '${rootDir}' এর ভেতর খোঁজা হচ্ছে...`;
+
+  const data = await callApi("search_files", [q, rootDir, ftype, useRoot], "Deep File Search", false);
+  if (!data) {
+    if (meta) meta.textContent = "❌ সার্চ সম্পন্ন হয়নি।";
+    return;
+  }
+  const items = data.items || [];
+  state.searchResults = items;
+  if (meta) meta.textContent = `✔ ${items.length}টি ফাইল পাওয়া গেছে (${rootDir})`;
+
+  const wrap = document.getElementById("exp-search-results-wrap");
+  const tb = document.getElementById("exp-search-tbody");
+  if (!wrap || !tb) return;
+  if (!items.length) {
+    wrap.style.display = "none";
+    return;
+  }
+  wrap.style.display = "block";
+  tb.innerHTML = items
+    .map(
+      (it, i) => `<tr>
+      <td>${fileIcon(it.name, "file")} <strong>${esc(it.name)}</strong></td>
+      <td class="mono muted">${esc(it.parent_dir)}</td>
+      <td>
+        <button class="btn btn-sm" onclick="searchJumpIdx(${i})" title="ফোল্ডারে যান">📂 Open</button>
+        <button class="btn btn-accent btn-sm" onclick="searchDownloadIdx(${i})" title="পিসিতে ডাউনলোড">⬇️</button>
+        <button class="btn btn-blue btn-sm" onclick="searchBeamIdx(${i})" title="অন্য ফোনে পাঠান">⚡</button>
+      </td>
+    </tr>`
+    )
+    .join("");
+}
+
+async function searchJumpIdx(i) {
+  const it = (state.searchResults || [])[i];
+  if (!it) return;
+  await explorerGo(it.parent_dir || "/sdcard");
+  state.explorerSelectedSet.clear();
+  state.explorerSelectedSet.add(it.path);
+  renderExplorer();
+  toast(`📂 পাওয়া গেছে: ${it.name}`);
+}
+
+async function searchDownloadIdx(i) {
+  const it = (state.searchResults || [])[i];
+  if (!it) return;
+  const res = await callApi("download_item_dialog", [it.path, false, _isExplorerRoot()], "Download");
+  if (res && res.started) startTransferPoll();
+}
+
+function searchBeamIdx(i) {
+  const it = (state.searchResults || [])[i];
+  if (!it) return;
+  openBeamModal([{ path: it.path, is_dir: false, name: it.name }]);
+}
+
+/* ─── Phone-to-Phone Direct File Beam ─── */
+function openBeamModal(customItems = null) {
+  const items = Array.isArray(customItems)
+    ? customItems
+    : _getSelectedExpItems().map((it) => ({ path: it.path, is_dir: it.type === "dir", name: it.name }));
+  if (!items.length) return toast("Beam করার জন্য কমপক্ষে ১টি ফাইল/ফোল্ডার সিলেক্ট করুন।", true);
+
+  const others = (state.onlineDevices || []).filter((d) => d.serial !== state.selectedSerial);
+  if (!others.length) {
+    return toast("Phone-to-Phone Beam-এর জন্য কমপক্ষে ২টি ফোন একসাথে কানেক্ট থাকা প্রয়োজন।", true);
+  }
+
+  state.beamPendingItems = items;
+  const sel = document.getElementById("beam-target");
+  if (sel) {
+    sel.innerHTML = others.map((d) => `<option value="${esc(d.serial)}">${esc(_formatDeviceOption(d))}</option>`).join("");
+  }
+  const sum = document.getElementById("beam-summary");
+  if (sum) {
+    const names = items.slice(0, 3).map((x) => x.name).join(", ");
+    const more = items.length > 3 ? ` + আরও ${items.length - 3}টি` : "";
+    sum.textContent = `মোট ${items.length}টি আইটেম (${names}${more}) সরাসরি টার্গেট ফোনে পাঠানো হবে।`;
+  }
+  document.getElementById("beam-modal").classList.add("open");
+}
+
+async function startBeamTransfer() {
+  const target = (document.getElementById("beam-target")?.value || "").trim();
+  const dest = (document.getElementById("beam-dest")?.value || "/sdcard/Download").trim() || "/sdcard/Download";
+  const autoInstall = !!document.getElementById("beam-install-apk")?.checked;
+  if (!target) return toast("টার্গেট ফোন সিলেক্ট করুন।", true);
+  document.getElementById("beam-modal").classList.remove("open");
+  const res = await callApi(
+    "beam_items_to_device",
+    [state.beamPendingItems || [], target, dest, _isExplorerRoot(), autoInstall],
+    `Beam → ${target}`
+  );
+  if (res && res.started) startTransferPoll();
+}
+
+/* ─── ADB Port Forward & Reverse Manager ─── */
+function syncPortDirectionUI() {
+  const dir = document.getElementById("port-dir")?.value || "reverse";
+  const lLbl = document.getElementById("port-local-lbl");
+  const rLbl = document.getElementById("port-remote-lbl");
+  const lInp = document.getElementById("port-local");
+  const rInp = document.getElementById("port-remote");
+  const hint = document.getElementById("port-dir-hint");
+  if (dir === "reverse") {
+    if (lLbl) lLbl.textContent = "📱 Phone Port";
+    if (rLbl) rLbl.textContent = "💻 PC Port";
+    if (lInp) lInp.placeholder = "Phone (e.g. 8000)";
+    if (rInp) rInp.placeholder = "PC (e.g. 8000)";
+    if (hint) {
+      hint.innerHTML =
+        `💡 <strong>Reverse:</strong> আগে PC-তে আপনার লোকাল সার্ভার (<code>127.0.0.1:PORT</code>) চালু রাখুন — তারপর ফোনের ব্রাউজারে <code>http://localhost:PORT</code> ওপেন করলে PC-র সার্ভার দেখাবে।`;
+    }
+  } else {
+    if (lLbl) lLbl.textContent = "💻 PC Port";
+    if (rLbl) rLbl.textContent = "📱 Phone Port";
+    if (lInp) lInp.placeholder = "PC (e.g. 8000)";
+    if (rInp) rInp.placeholder = "Phone (e.g. 8000)";
+    if (hint) {
+      hint.innerHTML =
+        `💡 <strong>Forward:</strong> ফোনে কোনো লোকাল সার্ভার/পোর্ট চালু থাকলে PC-র ব্রাউজারে <code>http://localhost:PORT</code> ওপেন করে সরাসরি অ্যাক্সেস করতে পারবেন।`;
+    }
+  }
+}
+
+function _renderPortRules(data) {
+  const fwds = (data && data.forwards) || [];
+  const revs = (data && data.reverses) || [];
+  const all = revs.concat(fwds);
+  state.portRules = all;
+  const cnt = document.getElementById("ports-count");
+  if (cnt) cnt.textContent = `${all.length} rules`;
+  const tb = document.getElementById("ports-tbody");
+  if (!tb) return;
+  if (!all.length) {
+    tb.innerHTML = `<tr><td colspan="4" class="muted" style="text-align:center;padding:14px;">কোনো অ্যাক্টিভ Port Forward বা Reverse রুল নেই। উপরে পোর্ট দিয়ে <strong>➕ Add Tunnel</strong> অথবা Quick Dev Preset ক্লিক করুন।</td></tr>`;
+    return;
+  }
+  tb.innerHTML = all
+    .map((r, i) => {
+      const isRev = r.direction === "reverse";
+      const badge = isRev
+        ? `<span class="badge">⬅️ Reverse</span>`
+        : `<span class="badge badge-warn">➡️ Forward</span>`;
+      const route = isRev
+        ? `📱 <strong>${esc(r.phone_spec || r.local)}</strong> <span class="muted">→</span> 💻 <span class="muted">${esc(r.pc_spec || r.remote)}</span>`
+        : `💻 <strong>${esc(r.pc_spec || r.local)}</strong> <span class="muted">→</span> 📱 <span class="muted">${esc(r.phone_spec || r.remote)}</span>`;
+      const stCls = r.status === "listening" ? "badge" : r.status === "ipv6_only" ? "badge badge-warn" : "badge";
+      const stStyle = r.status === "idle" ? ' style="background:rgba(148,163,184,0.16);color:var(--muted);"' : "";
+      const statusHtml = `<span class="${stCls}"${stStyle}>${esc(r.status_label || "Active")}</span>`;
+      const openBtn = r.url
+        ? `<button class="btn btn-accent btn-sm" onclick="openPortUrlIdx(${i})" title="${isRev ? "ফোনের ব্রাউজারে ওপেন করুন" : "PC-র ব্রাউজারে ওপেন করুন"}">${isRev ? "📱 Open Phone" : "💻 Open PC"}</button>`
+        : "";
+      const copyBtn = r.url
+        ? `<button class="btn btn-sm" onclick="copyText('${esc(r.url)}')" title="Copy ${esc(r.url)}">📋 URL</button>`
+        : "";
+      return `<tr>
+        <td>${badge}</td>
+        <td class="mono">${route}</td>
+        <td>${statusHtml}</td>
+        <td>
+          ${openBtn}
+          <button class="btn btn-blue btn-sm" onclick="testPortRuleIdx(${i})" title="টানেল ও সার্ভার লাইভ টেস্ট করুন">🧪 Test</button>
+          ${copyBtn}
+          <button class="btn btn-danger btn-sm" onclick="removePortRuleIdx(${i})" title="রুল ডিলিট করুন">🗑️</button>
+        </td>
+      </tr>`;
+    })
+    .join("");
+}
+
+async function loadPortRules(showFeedback = false) {
+  syncPortDirectionUI();
+  const data = await callApi("list_port_rules", [], showFeedback ? "Port Rules" : "", !!showFeedback, true);
+  if (data) _renderPortRules(data);
+}
+
+async function addPortRule() {
+  const dir = document.getElementById("port-dir")?.value || "reverse";
+  const loc = (document.getElementById("port-local")?.value || "").trim();
+  const rem = (document.getElementById("port-remote")?.value || "").trim();
+  const data = await callApi("add_port_rule", [dir, loc, rem], `Port ${dir}`);
+  if (data) _renderPortRules(data);
+}
+
+async function applyPortPreset(dir, port) {
+  const dEl = document.getElementById("port-dir");
+  const lEl = document.getElementById("port-local");
+  const rEl = document.getElementById("port-remote");
+  if (dEl) dEl.value = dir;
+  if (lEl) lEl.value = String(port);
+  if (rEl) rEl.value = String(port);
+  syncPortDirectionUI();
+  await addPortRule();
+}
+
+async function testPortRuleIdx(i) {
+  const r = (state.portRules || [])[i];
+  if (!r) return;
+  const res = await callApi("test_port_rule", [r.direction, r.local, r.remote], `Test ${r.direction} ${r.local}`);
+  if (res && res.rules) _renderPortRules(res.rules);
+}
+
+async function openPortUrlIdx(i) {
+  const r = (state.portRules || [])[i];
+  if (!r || !r.url) return;
+  await callApi("open_port_url", [r.direction, r.url], `Open ${r.url}`);
+}
+
+async function removePortRuleIdx(i) {
+  const r = (state.portRules || [])[i];
+  if (!r) return;
+  const data = await callApi("remove_port_rule", [r.direction, r.local], `Remove ${r.direction}`);
+  if (data) _renderPortRules(data);
+}
+
+async function clearPortRules() {
+  if (!confirm("সব Port Forward ও Reverse রুল ক্লিয়ার করবেন?")) return;
+  const data = await callApi("clear_port_rules", ["all"], "Clear Ports");
+  if (data) _renderPortRules(data);
+}
+
+/* ─── App Network Request Capture (HTTP/HTTPS Inspector) ─── */
+state.netcapItems = [];
+state.netcapLastId = 0;
+state.netcapRunning = false;
+state.netcapPollTimer = null;
+state.netcapQuickFilter = "all";
+state.netcapSelectedId = null;
+state.netcapSelectedDetail = null;
+state.netcapDetailTab = "res";
+state.netcapAppsLoadedFor = "";
+
+function _fmtNetBytes(n) {
+  const b = Number(n || 0);
+  if (b <= 0) return "0 B";
+  if (b < 1024) return `${b} B`;
+  if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / 1048576).toFixed(2)} MB`;
+}
+
+function _prettyJsonIfPossible(txt) {
+  const s = (txt || "").trim();
+  if (!s) return "";
+  if ((s.startsWith("{") && s.endsWith("}")) || (s.startsWith("[") && s.endsWith("]"))) {
+    try {
+      return JSON.stringify(JSON.parse(s), null, 2);
+    } catch (_) {
+      return txt;
+    }
+  }
+  return txt;
+}
+
+function _applyNetcapStatusUI(st) {
+  if (!st) return;
+  state.netcapRunning = !!st.running;
+  const badge = document.getElementById("netcap-status-badge");
+  const btn = document.getElementById("btn-netcap-toggle");
+  const caBadge = document.getElementById("netcap-ca-badge");
+  const rmCaBtn = document.getElementById("btn-netcap-remove-ca");
+  const rootCb = document.getElementById("netcap-root-uid");
+
+  if (badge) {
+    if (st.running) {
+      const modeLbl = st.capture_mode === "root_uid"
+        ? `🔴 Capturing (${st.target_app || "UID"} :${st.port})`
+        : `🔴 Capturing (Proxy :${st.port})`;
+      badge.textContent = modeLbl;
+      badge.className = "badge";
+      badge.style.background = "rgba(239,68,68,0.22)";
+      badge.style.color = "#f87171";
+    } else {
+      badge.textContent = "Idle";
+      badge.className = "badge";
+      badge.style.background = "";
+      badge.style.color = "";
+    }
+  }
+  if (btn) {
+    if (st.running) {
+      btn.textContent = "⏹️ Stop Capture";
+      btn.className = "btn btn-danger";
+    } else {
+      btn.textContent = "▶️ Start Capture";
+      btn.className = "btn btn-accent";
+    }
+  }
+  if (caBadge && typeof st.ca_system_installed === "boolean") {
+    if (st.ca_system_installed) {
+      caBadge.textContent = `🟢 System CA (${st.ca_hash || "OK"})`;
+      caBadge.className = "badge";
+    } else if (st.ca_user_installed) {
+      caBadge.textContent = `🟡 User CA Installed`;
+      caBadge.className = "badge badge-warn";
+    } else {
+      caBadge.textContent = "⚠️ CA Not Installed";
+      caBadge.className = "badge badge-warn";
+    }
+  }
+  if (rmCaBtn && typeof st.ca_system_installed === "boolean") {
+    rmCaBtn.style.display = st.ca_system_installed ? "inline-flex" : "none";
+  }
+  if (rootCb && typeof st.has_root === "boolean" && !st.running && !rootCb.dataset.touched) {
+    rootCb.checked = !!st.has_root;
+  }
+  if (st.running) {
+    startNetcapPoll();
+  } else {
+    stopNetcapPoll();
+  }
+}
+
+async function initNetcapTab() {
+  await refreshNetcapStatus(false);
+  if (state.selectedSerial && state.netcapAppsLoadedFor !== state.selectedSerial) {
+    loadNetcapApps(false);
+  }
+}
+
+async function refreshNetcapStatus(showFeedback = false) {
+  const st = await callApi("network_capture_status", [], showFeedback ? "Network Status" : "", !!showFeedback, false);
+  if (st) _applyNetcapStatusUI(st);
+}
+
+async function loadNetcapApps(showFeedback = true) {
+  const data = await callApi("list_launcher_apps", ["launcher"], showFeedback ? "Load Apps" : "", !!showFeedback, false);
+  const dl = document.getElementById("netcap-app-list");
+  if (!dl || !data) return;
+  const list = Array.isArray(data) ? data : (data.apps || []);
+  state.netcapAppsLoadedFor = state.selectedSerial || "loaded";
+  dl.innerHTML = list
+    .map((a) => {
+      const pkg = typeof a === "string" ? a : (a.package || a.pkg || "");
+      const lbl = typeof a === "string" ? a : (a.label ? `${a.label} (${pkg})` : pkg);
+      return `<option value="${esc(pkg)}">${esc(lbl)}</option>`;
+    })
+    .join("");
+  if (showFeedback) toast(`📱 ${list.length}টি অ্যাপ লোড হয়েছে — তালিকা থেকে বেছে নিন।`);
+}
+
+async function toggleNetcapCapture() {
+  const rootCb = document.getElementById("netcap-root-uid");
+  if (rootCb) rootCb.dataset.touched = "1";
+  if (state.netcapRunning) {
+    const st = await callApi("stop_network_capture", [], "Stop Capture");
+    if (st) _applyNetcapStatusUI(st);
+    return;
+  }
+  const pkg = (document.getElementById("netcap-app")?.value || "").trim();
+  const port = parseInt(document.getElementById("netcap-port")?.value || "8888", 10) || 8888;
+  const decrypt = !!document.getElementById("netcap-decrypt")?.checked;
+  const rootUid = !!document.getElementById("netcap-root-uid")?.checked;
+  const blockQuic = !!document.getElementById("netcap-block-quic")?.checked;
+
+  const st = await callApi("start_network_capture", [pkg, port, decrypt, rootUid, blockQuic], "Start Capture");
+  if (st) {
+    _applyNetcapStatusUI(st);
+    startNetcapPoll();
+  }
+}
+
+function startNetcapPoll() {
+  if (state.netcapPollTimer) return;
+  state.netcapPollTimer = setInterval(async () => {
+    const res = await callApi("poll_network_capture", [state.netcapLastId], "", false, false);
+    if (!res) return;
+    if (res.status && !res.status.running && state.netcapRunning) {
+      _applyNetcapStatusUI(res.status);
+    }
+    const items = res.items || [];
+    if (items.length) {
+      for (const it of items) {
+        state.netcapItems.push(it);
+        if (it.id > state.netcapLastId) state.netcapLastId = it.id;
+      }
+      if (state.netcapItems.length > 500) {
+        state.netcapItems = state.netcapItems.slice(-500);
+      }
+      renderNetcapTable();
+    }
+  }, 650);
+}
+
+function stopNetcapPoll() {
+  if (state.netcapPollTimer) {
+    clearInterval(state.netcapPollTimer);
+    state.netcapPollTimer = null;
+  }
+}
+
+function setNetcapQuickFilter(mode, btn) {
+  state.netcapQuickFilter = mode || "all";
+  const wrap = document.getElementById("netcap-chips");
+  if (wrap) wrap.querySelectorAll(".chip-btn").forEach((b) => b.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+  renderNetcapTable();
+}
+
+function renderNetcapTable() {
+  const tb = document.getElementById("netcap-tbody");
+  const cnt = document.getElementById("netcap-count");
+  if (!tb) return;
+  const q = (document.getElementById("netcap-filter")?.value || "").trim().toLowerCase();
+  const qf = state.netcapQuickFilter || "all";
+
+  const filtered = (state.netcapItems || []).filter((it) => {
+    if (qf === "GET" && it.method !== "GET") return false;
+    if (qf === "POST" && it.method !== "POST") return false;
+    if (qf === "json" && !(it.content_type || "").toLowerCase().includes("json")) return false;
+    if (qf === "err" && !(it.mode === "TLS_ERR" || it.status >= 400 || it.error)) return false;
+    if (q) {
+      const hay = `${it.method} ${it.status} ${it.host} ${it.path} ${it.content_type} ${it.mode}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (cnt) cnt.textContent = `${filtered.length} / ${state.netcapItems.length} reqs`;
+  if (!filtered.length) {
+    tb.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;padding:16px;">${
+      state.netcapRunning
+        ? "⏳ লাইভ ক্যাপচার চালু আছে — ফোনের অ্যাপ ব্যবহার করুন বা '🔄 Relaunch App' ক্লিক করুন..."
+        : "কোনো ক্যাপচার করা রিকোয়েস্ট নেই।"
+    }</td></tr>`;
+    return;
+  }
+
+  // Show newest requests at the top!
+  const rows = filtered.slice().reverse();
+  tb.innerHTML = rows
+    .map((it) => {
+      const m = (it.method || "").toUpperCase();
+      let mCls = "m-tun";
+      if (it.mode === "TLS_ERR") mCls = "m-tls";
+      else if (m === "GET") mCls = "m-get";
+      else if (m === "POST") mCls = "m-post";
+      else if (m === "PUT" || m === "PATCH") mCls = "m-put";
+      else if (m === "DELETE") mCls = "m-del";
+
+      const st = Number(it.status || 0);
+      let stCls = "st-ok";
+      let stTxt = st ? String(st) : "TLS";
+      if (it.mode === "TLS_ERR" || st >= 400 || st === 0) stCls = "st-err";
+      else if (st >= 300) stCls = "st-redir";
+
+      const selCls = state.netcapSelectedId === it.id ? "netcap-row-sel" : "";
+      const pathDisp = `${it.host || ""}${it.path || "/"}`;
+      return `<tr class="${selCls}" style="cursor:pointer;" onclick="selectNetcapEntry(${it.id})">
+        <td class="mono muted">${esc(it.ts)}</td>
+        <td><span class="netcap-m ${mCls}">${esc(it.mode === "TLS_ERR" ? "TLS ERR" : m)}</span></td>
+        <td><span class="netcap-st ${stCls}">${esc(stTxt)}</span></td>
+        <td class="mono netcap-path" title="${esc(it.url)}"><strong>${esc(it.host)}</strong><span class="muted">${esc(it.path)}</span></td>
+        <td class="muted" style="font-size:11px;">${esc((it.content_type || it.mode || "").slice(0, 22))}</td>
+        <td class="mono muted">${esc(_fmtNetBytes(it.res_size))}</td>
+        <td class="mono muted">${esc(it.duration_ms)} ms</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+async function selectNetcapEntry(id) {
+  state.netcapSelectedId = id;
+  renderNetcapTable();
+  const detail = await callApi("get_network_request_detail", [id], "", false, true);
+  if (!detail) return;
+  state.netcapSelectedDetail = detail;
+  const panel = document.getElementById("netcap-detail-panel");
+  const title = document.getElementById("netcap-detail-title");
+  const meta = document.getElementById("netcap-detail-meta");
+  if (title) title.textContent = `${detail.method} ${detail.url}`;
+  if (meta) {
+    meta.textContent = `Status: ${detail.status || "TLS Error"} • Mode: ${detail.mode} • Type: ${detail.content_type || "-"} • Req: ${_fmtNetBytes(detail.req_size)} • Res: ${_fmtNetBytes(detail.res_size)} • ${detail.duration_ms} ms`;
+  }
+  if (panel) panel.classList.add("open");
+  _renderNetcapDetailContent();
+}
+
+function switchNetcapDetailTab(tab, btn) {
+  state.netcapDetailTab = tab || "res";
+  const wrap = document.getElementById("netcap-detail-tabs");
+  if (wrap) wrap.querySelectorAll(".chip-btn").forEach((b) => b.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+  _renderNetcapDetailContent();
+}
+
+function _renderNetcapDetailContent() {
+  const pre = document.getElementById("netcap-detail-body");
+  const d = state.netcapSelectedDetail;
+  if (!pre || !d) return;
+  const tab = state.netcapDetailTab || "res";
+  if (tab === "res") {
+    pre.textContent = _prettyJsonIfPossible(d.res_body) || (d.error ? `Error: ${d.error}` : "(Empty Response Body)");
+  } else if (tab === "req") {
+    pre.textContent = _prettyJsonIfPossible(d.req_body) || "(Empty Request Body)";
+  } else if (tab === "hdr") {
+    const reqH = (d.req_headers || []).map(([k, v]) => `${k}: ${v}`).join("\n") || "(None)";
+    const resH = (d.res_headers || []).map(([k, v]) => `${k}: ${v}`).join("\n") || "(None)";
+    pre.textContent = `=== REQUEST HEADERS ===\n${reqH}\n\n=== RESPONSE HEADERS ===\n${resH}`;
+  } else if (tab === "curl") {
+    pre.textContent = d.curl || "";
+  }
+}
+
+function closeNetcapDetail() {
+  state.netcapSelectedId = null;
+  state.netcapSelectedDetail = null;
+  const panel = document.getElementById("netcap-detail-panel");
+  if (panel) panel.classList.remove("open");
+  renderNetcapTable();
+}
+
+function copyNetcapUrl() {
+  if (state.netcapSelectedDetail && state.netcapSelectedDetail.url) {
+    copyText(state.netcapSelectedDetail.url);
+  }
+}
+
+function copyNetcapCurl() {
+  if (state.netcapSelectedDetail && state.netcapSelectedDetail.curl) {
+    copyText(state.netcapSelectedDetail.curl);
+  }
+}
+
+async function clearNetcapItems() {
+  await callApi("clear_network_capture", [], "Clear Capture");
+  state.netcapItems = [];
+  state.netcapLastId = 0;
+  closeNetcapDetail();
+  renderNetcapTable();
+}
+
+async function exportNetcapJson() {
+  await callApi("export_network_capture_dialog", [], "Export Capture");
+}
+
+async function installNetcapCa(asRoot) {
+  const res = await callApi("install_network_ca", [!!asRoot], asRoot ? "Install System CA" : "Push User CA");
+  if (res && res.status) _applyNetcapStatusUI(res.status);
+}
+
+async function removeNetcapCa() {
+  const st = await callApi("remove_network_ca", [], "Remove System CA");
+  if (st) _applyNetcapStatusUI(st);
+}
+
+async function relaunchNetcapApp() {
+  const pkg = (document.getElementById("netcap-app")?.value || "").trim();
+  if (!pkg) return toast("আগে Target App ফিল্ডে একটি অ্যাপ সিলেক্ট করুন।", true);
+  await callApi("relaunch_captured_app", [pkg], `Relaunch ${pkg}`);
 }
 function selectExp(i, tr, e) {
   const list = state._expFiltered || [];
@@ -553,13 +1531,42 @@ function explorerSelectAll() {
   _syncExplorerSelectionUI();
 }
 document.addEventListener("keydown", (e) => {
-  if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "a") return;
+  const mod = e.ctrlKey || e.metaKey;
+  const k = e.key.toLowerCase();
+
+  // Always let text selection copy (e.g. Console / Monitor / Properties) work cleanly with Ctrl+C!
+  const selObj = window.getSelection ? window.getSelection() : null;
+  const selText = selObj ? selObj.toString() : "";
+  if (mod && k === "c" && selText) {
+    const consoleSel = _getConsoleSelectedText();
+    if (consoleSel) {
+      e.preventDefault();
+      navigator.clipboard.writeText(consoleSel);
+      toast("📋 সিলেক্টেড কনসোল টেক্সট কপি হয়েছে!");
+    }
+    return;
+  }
+
+  // Never trigger File Explorer shortcuts if a modal is open or user is selecting inside Console
+  if (document.querySelector(".modal-backdrop.open")) return;
+  const drawer = document.getElementById("console-drawer");
+  if (drawer && selObj && selObj.anchorNode && drawer.contains(selObj.anchorNode)) return;
+
   const page = document.getElementById("page-files");
   if (!page || !page.classList.contains("active")) return;
-  const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
+  if (e.key === "Escape") {
+    hideExpCtxMenu();
+    return;
+  }
+  const tag = ((document.activeElement && document.activeElement.tagName) || "").toUpperCase();
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-  e.preventDefault();
-  explorerSelectAll();
+  if (mod && k === "a") { e.preventDefault(); explorerSelectAll(); }
+  else if (mod && k === "c") { e.preventDefault(); explorerCopy(); }
+  else if (mod && k === "x") { e.preventDefault(); explorerCut(); }
+  else if (mod && k === "v") { e.preventDefault(); explorerPaste(); }
+  else if (e.key === "F2") { e.preventDefault(); explorerRename(); }
+  else if (e.key === "Delete") { e.preventDefault(); explorerDelete(); }
+  else if (e.key === "Backspace") { e.preventDefault(); explorerUp(); }
 });
 function isImageName(name) {
   const ext = (String(name || "").split(".").pop() || "").toLowerCase();
@@ -628,6 +1635,7 @@ function _showHoverCard(e, dataUrl, metaText) {
 }
 
 function onExpHoverEnter(i, e) {
+  if (state.settings && state.settings.hover_preview_enabled === false) return;
   const item = (state._expFiltered || [])[i];
   if (!item || item.type === "dir" || !isImageName(item.name)) return;
   if (state.hoverTimer) {
@@ -646,11 +1654,14 @@ function onExpHoverEnter(i, e) {
     return;
   }
 
+  const delayMs = Math.max(150, Number((state.settings && state.settings.hover_preview_delay_ms) || 1000));
+  const maxMb = Math.max(1, Number((state.settings && state.settings.hover_preview_max_mb) || 5));
+
   state.hoverTimer = setTimeout(async () => {
     if (state.hoverPath !== item.path) return;
     state.hoverLoading = true;
     _showHoverCard(lastEvent, "", `⏳ Loading ${item.name}...`);
-    const data = await callApi("preview_remote_image", [item.path, 5], "", false, false);
+    const data = await callApi("preview_remote_image", [item.path, maxMb, _isExplorerRoot()], "", false, false);
     state.hoverLoading = false;
     if (state.hoverPath !== item.path || (data && data.cancelled)) return;
     if (!data || !data.data_url) {
@@ -666,7 +1677,7 @@ function onExpHoverEnter(i, e) {
     const entry = { data_url: thumbUrl, size: data.size || item.size || "" };
     state.thumbCache.set(item.path, entry);
     _showHoverCard(lastEvent, entry.data_url, `${item.name}${entry.size ? ` • ${entry.size}` : ""}`);
-  }, 1000);
+  }, delayMs);
 }
 
 function onExpHoverMove(e) {
@@ -695,6 +1706,7 @@ function dblClickExp(i) {
   state.explorerSelected = item;
   if (item.type === "dir") explorerGo(item.path);
   else if (isImageName(item.name)) explorerPreview();
+  else if (isTextFileName(item.name)) explorerEditText();
   else explorerDownload();
 }
 
@@ -722,7 +1734,7 @@ function startTransferPoll() {
       } else if (st.finished_msg) {
         logConsole("✔ Transfer", st.finished_msg);
         toast(st.finished_msg);
-        if (st.refresh_dir) explorerGo(st.refresh_dir);
+        if (st.refresh_dir) explorerGo(st.refresh_dir, false);
       }
       setTimeout(() => {
         if (!state.xferTimer && box) box.classList.remove("active");
@@ -738,7 +1750,7 @@ async function explorerDownload() {
   if (!selected.length) return toast("ডাউনলোডের জন্য একটি বা একাধিক ফাইল/ফোল্ডার সিলেক্ট করুন।", true);
   if (selected.length === 1) {
     const it = selected[0];
-    const res = await callApi("download_item_dialog", [it.path, it.type === "dir"], "Download");
+    const res = await callApi("download_item_dialog", [it.path, it.type === "dir", _isExplorerRoot()], "Download");
     if (res && res.started) startTransferPoll();
     return;
   }
@@ -755,7 +1767,7 @@ async function explorerPreview() {
   if (!state.explorerSelected || state.explorerSelected.type === "dir") {
     return toast("প্রিভিউ করার জন্য একটি ইমেজ ফাইল সিলেক্ট করুন।", true);
   }
-  const data = await callApi("preview_remote_image", [state.explorerSelected.path], "Image Preview", false);
+  const data = await callApi("preview_remote_image", [state.explorerSelected.path, 15, _isExplorerRoot()], "Image Preview", false);
   if (!data || !data.data_url) return;
   document.getElementById("shot-title").textContent = `🖼️ ${data.filename}${data.size ? ` (${data.size})` : ""}`;
   document.getElementById("shot-img").src = data.data_url;
@@ -790,7 +1802,7 @@ function initDropZone() {
     toast(`📥 Reading ${f.name}...`);
     const reader = new FileReader();
     reader.onload = async () => {
-      const res = await callApi("upload_dropped_file", [cur, f.name, String(reader.result || "")], `Drop: ${f.name}`);
+      const res = await callApi("upload_dropped_file", [cur, f.name, String(reader.result || ""), _isExplorerRoot()], `Drop: ${f.name}`);
       if (res && res.started) startTransferPoll();
     };
     reader.onerror = () => toast("ফাইল পড়া যায়নি।", true);
@@ -803,7 +1815,7 @@ async function explorerNewFolder() {
   const cur = (document.getElementById("exp-path").value || "/sdcard").replace(/\/+$/, "");
   const full = cur === "/" ? `/${name.trim()}` : `${cur}/${name.trim()}`;
   const res = await callApi("mkdir", [full, _isExplorerRoot()], "Create Folder");
-  if (res !== null) explorerGo(cur || "/");
+  if (res !== null) explorerGo(cur || "/", false);
 }
 async function explorerRename() {
   const selected = _getSelectedExpItems();
@@ -814,24 +1826,25 @@ async function explorerRename() {
   const cur = (document.getElementById("exp-path").value || "/sdcard").replace(/\/+$/, "");
   const dst = cur === "/" ? `/${newName.trim()}` : `${cur}/${newName.trim()}`;
   const res = await callApi("rename_path", [item.path, dst, _isExplorerRoot()], "Rename");
-  if (res !== null) explorerGo(cur || "/");
+  if (res !== null) explorerGo(cur || "/", false);
 }
 async function explorerDelete() {
   const selected = _getSelectedExpItems();
   if (!selected.length) return toast("ডিলিট করার জন্য আইটেম সিলেক্ট করুন।", true);
-  const cur = document.getElementById("exp-path").value || "/sdcard";
+  const cur = document.getElementById("exp-path").value || (state.settings && state.settings.explorer_home) || "/sdcard";
   const useRoot = _isExplorerRoot();
+  const askConfirm = !(state.settings && state.settings.confirm_delete === false);
   if (selected.length === 1) {
-    if (!confirm(`আপনি কি নিশ্চিতভাবে ডিলিট করতে চান?\n${selected[0].path}`)) return;
+    if (askConfirm && !confirm(`আপনি কি নিশ্চিতভাবে ডিলিট করতে চান?\n${selected[0].path}`)) return;
     const res = await callApi("delete_path", [selected[0].path, useRoot], "Delete");
-    if (res !== null) explorerGo(cur);
+    if (res !== null) explorerGo(cur, false);
     return;
   }
   const preview = selected.slice(0, 5).map((it) => `• ${it.name}`).join("\n");
   const extra = selected.length > 5 ? `\n... এবং আরও ${selected.length - 5}টি` : "";
-  if (!confirm(`আপনি কি নিশ্চিতভাবে মোট ${selected.length}টি আইটেম ডিলিট করতে চান?\n\n${preview}${extra}`)) return;
+  if (askConfirm && !confirm(`আপনি কি নিশ্চিতভাবে মোট ${selected.length}টি আইটেম ডিলিট করতে চান?\n\n${preview}${extra}`)) return;
   const res = await callApi("delete_paths", [selected.map((it) => it.path), useRoot], `Delete (${selected.length} items)`);
-  if (res !== null) explorerGo(cur);
+  if (res !== null) explorerGo(cur, false);
 }
 async function takeScreenshot() {
   const data = await callApi("take_screenshot", [], "Screenshot");
@@ -857,12 +1870,13 @@ function _getScreenOffOpts() {
     res: document.getElementById("soff-res")?.value || "720",
     fps: document.getElementById("soff-fps")?.value || "30",
     bitrate: document.getElementById("soff-bitrate")?.value || "2M",
-    audio: document.getElementById("soff-audio")?.value || "off",
+    audio: document.getElementById("soff-audio")?.value || "silent_all",
     codec: document.getElementById("soff-codec")?.value || "h264",
     stay_awake: !!document.getElementById("soff-stay")?.checked,
     power_off_close: !!document.getElementById("soff-lock")?.checked,
     always_top: !!document.getElementById("soff-top")?.checked,
     read_only: !!document.getElementById("soff-ro")?.checked,
+    lock_touch: !!document.getElementById("scrcpy-lock-touch")?.checked,
   };
 }
 function updateScreenOffPreview() {
@@ -870,13 +1884,14 @@ function updateScreenOffPreview() {
   const parts = ["-S"];
   if (o.res !== "orig") parts.push(`-m ${o.res}`);
   parts.push(`--max-fps ${o.fps}`, `-b ${o.bitrate}`);
-  if (o.audio === "off") parts.push("--no-audio");
+  if (o.audio === "silent_all" || o.audio === "off") parts.push("--no-audio");
   else parts.push(`--audio-bit-rate=${o.audio}`);
   if (o.codec === "h265") parts.push("--video-codec=h265");
   if (o.stay_awake) parts.push("-w");
   if (o.power_off_close) parts.push("--power-off-on-close");
   if (o.always_top) parts.push("--always-on-top");
   if (o.read_only) parts.push("-n");
+  if (o.audio === "silent_all") parts.push(" [🔇 Phone+PC Silent]");
   const el = document.getElementById("soff-cmd-preview");
   if (el) el.textContent = parts.join(" ");
 }
@@ -886,7 +1901,8 @@ async function launchScreenOffMirror() {
 }
 async function startScrcpy(mode) {
   const custom = document.getElementById("scrcpy-custom").value || "";
-  await callApi("start_scrcpy", [mode, custom], `scrcpy (${mode})`);
+  const lockTouch = !!document.getElementById("scrcpy-lock-touch")?.checked;
+  await callApi("start_scrcpy", [mode, custom, lockTouch], `scrcpy (${mode})`);
 }
 async function stopScrcpy() { await callApi("stop_scrcpy", [], "Stop scrcpy"); }
 async function launchVirtualDisplay() {
@@ -1485,7 +2501,12 @@ async function toggleLiveLogcat() {
 }
 async function saveTimeout() {
   const sec = parseInt(document.getElementById("adb-timeout").value || "30", 10);
-  await callApi("set_timeout", [sec], "Command Timeout");
+  const saved = await callApi("set_timeout", [sec], "Command Timeout");
+  if (saved !== null) {
+    if (state.settings) state.settings.adb_timeout = saved;
+    const setInp = document.getElementById("set-adb-timeout");
+    if (setInp) setInp.value = saved;
+  }
 }
 
 /* ─── Auto-Reconnect Watchdog & Fast 5555 Scan ─── */
@@ -1746,25 +2767,305 @@ function inspectorAddMacro(kind) {
   toast(`➕ Macro-তে যোগ হয়েছে: ${step.action} → ${step.arg}`);
 }
 
-/* ─── Startup Bootstrap ─── */
-window.addEventListener("pywebviewready", async () => {
-  const savedTheme = localStorage.getItem("adb_theme") || "emerald";
-  const dot = document.querySelector(`.theme-dot[data-theme="${savedTheme}"]`);
-  setTheme(savedTheme, dot);
+/* ─── Application Settings Hub ─── */
+function _populateSettingsForm(s) {
+  const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val ?? ""; };
+  const setChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = !!val; };
+  setVal("set-theme", s.theme || "emerald");
+  setVal("set-start-page", s.start_page || "remote");
+  setChk("set-compact", s.compact_ui);
+  setChk("set-console-open", s.console_open !== false);
+  setVal("set-toast-ms", s.toast_ms || 3000);
 
-  initDropZone();
-  initUiInspectorCanvas();
+  setVal("set-adb-timeout", s.adb_timeout || 30);
+  setVal("set-telemetry-sec", String(s.telemetry_interval_sec || 12));
+  setVal("set-tcpip-port", s.default_tcpip_port || 5555);
+  setChk("set-auto-wd", s.auto_start_watchdog !== false);
+  setChk("set-wd-keepalive", s.watchdog_keepalive !== false);
+  setChk("set-auto-sim", s.auto_detect_sim !== false);
 
-  logConsole("⚡ ADB Control Pro", "Ultra-Modern PyWebView UI Ready!");
-  await refreshDevices();
-  await loadMacros();
-  // Auto-Start Auto-Reconnect Watchdog on launch
-  await toggleWatchdog();
+  setVal("set-soff-res", s.soff_res || "720");
+  setVal("set-soff-fps", s.soff_fps || "30");
+  setVal("set-soff-bitrate", s.soff_bitrate || "2M");
+  setVal("set-soff-audio", s.soff_audio || "silent_all");
+  setVal("set-soff-codec", s.soff_codec || "h264");
+  setChk("set-soff-stay", s.soff_stay_awake !== false);
+  setChk("set-soff-lock", s.soff_power_off_close);
+  setChk("set-soff-top", s.soff_always_top);
+  setChk("set-soff-ro", s.soff_read_only);
+  setChk("set-shot-copy", s.screenshot_auto_copy !== false);
+  setVal("set-save-dir", s.save_dir || "");
 
-  // Gentle live device list + HUD telemetry refresh every 12s
+  setVal("set-exp-home", s.explorer_home || "/sdcard");
+  setChk("set-hover-on", s.hover_preview_enabled !== false);
+  setVal("set-hover-delay", s.hover_preview_delay_ms || 1000);
+  setVal("set-hover-maxmb", s.hover_preview_max_mb || 5);
+  setChk("set-confirm-del", s.confirm_delete !== false);
+
+  setVal("set-adb-path", s.adb_path || "adb");
+  setVal("set-scrcpy-path", s.scrcpy_path || "scrcpy");
+}
+
+function _applySettingsLive(s, isBoot = false) {
+  state.settings = Object.assign({}, state.settings, s || {});
+  const cfg = state.settings;
+
+  // 1. Theme & Compact Density
+  setTheme(cfg.theme || "emerald", null, false);
+  document.body.classList.toggle("compact", !!cfg.compact_ui);
+
+  // 2. Sync live inputs across tabs
+  const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+  const setChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = !!val; };
+  setVal("adb-timeout", cfg.adb_timeout || 30);
+  setVal("tcpip-port", cfg.default_tcpip_port || 5555);
+  setChk("wd-keepalive", cfg.watchdog_keepalive !== false);
+
+  // Sync Screen-Off Studio defaults
+  setVal("soff-res", cfg.soff_res || "720");
+  setVal("soff-fps", cfg.soff_fps || "30");
+  setVal("soff-bitrate", cfg.soff_bitrate || "2M");
+  setVal("soff-audio", cfg.soff_audio || "silent_all");
+  setVal("soff-codec", cfg.soff_codec || "h264");
+  setChk("soff-stay", cfg.soff_stay_awake !== false);
+  setChk("soff-lock", cfg.soff_power_off_close);
+  setChk("soff-top", cfg.soff_always_top);
+  setChk("soff-ro", cfg.soff_read_only);
+  if (typeof updateScreenOffPreview === "function") updateScreenOffPreview();
+
+  if (isBoot) {
+    const expPath = document.getElementById("exp-path");
+    if (expPath && cfg.explorer_home) expPath.value = cfg.explorer_home;
+    const drawer = document.getElementById("console-drawer");
+    if (drawer && cfg.console_open === false) drawer.classList.add("collapsed");
+    if (cfg.start_page && cfg.start_page !== "remote") {
+      const navBtn = document.querySelector(`.nav-btn[data-page="${cfg.start_page}"]`);
+      if (navBtn) switchPage(cfg.start_page, navBtn);
+    }
+  }
+
+  // 3. Reconfigure Telemetry interval timer dynamically
+  const intervalMs = Math.max(4, Number(cfg.telemetry_interval_sec || 12)) * 1000;
+  if (state.telemetryTimer) clearInterval(state.telemetryTimer);
   state.telemetryTimer = setInterval(async () => {
     if (!state.recording) {
       await refreshDevices(false);
     }
-  }, 12000);
+  }, intervalMs);
+
+  _populateSettingsForm(cfg);
+}
+
+async function loadAppSettings(isBoot = false) {
+  const data = await callApi("get_settings", [], "", false, false);
+  if (!data || !data.settings) return;
+  _applySettingsLive(data.settings, isBoot);
+}
+
+async function saveAppSettings() {
+  const getVal = (id, fb = "") => (document.getElementById(id)?.value ?? fb);
+  const getNum = (id, fb) => parseInt(document.getElementById(id)?.value || String(fb), 10) || fb;
+  const getChk = (id) => !!document.getElementById(id)?.checked;
+
+  const payload = {
+    theme: getVal("set-theme", "emerald"),
+    start_page: getVal("set-start-page", "remote"),
+    compact_ui: getChk("set-compact"),
+    console_open: getChk("set-console-open"),
+    toast_ms: getNum("set-toast-ms", 3000),
+
+    adb_timeout: getNum("set-adb-timeout", 30),
+    telemetry_interval_sec: getNum("set-telemetry-sec", 12),
+    default_tcpip_port: getNum("set-tcpip-port", 5555),
+    auto_start_watchdog: getChk("set-auto-wd"),
+    watchdog_keepalive: getChk("set-wd-keepalive"),
+    auto_detect_sim: getChk("set-auto-sim"),
+
+    soff_res: getVal("set-soff-res", "720"),
+    soff_fps: getVal("set-soff-fps", "30"),
+    soff_bitrate: getVal("set-soff-bitrate", "2M"),
+    soff_audio: getVal("set-soff-audio", "silent_all"),
+    soff_codec: getVal("set-soff-codec", "h264"),
+    soff_stay_awake: getChk("set-soff-stay"),
+    soff_power_off_close: getChk("set-soff-lock"),
+    soff_always_top: getChk("set-soff-top"),
+    soff_read_only: getChk("set-soff-ro"),
+    screenshot_auto_copy: getChk("set-shot-copy"),
+    save_dir: getVal("set-save-dir", "").trim(),
+
+    explorer_home: getVal("set-exp-home", "/sdcard").trim() || "/sdcard",
+    hover_preview_enabled: getChk("set-hover-on"),
+    hover_preview_delay_ms: getNum("set-hover-delay", 1000),
+    hover_preview_max_mb: getNum("set-hover-maxmb", 5),
+    confirm_delete: getChk("set-confirm-del"),
+
+    adb_path: getVal("set-adb-path", "adb").trim() || "adb",
+    scrcpy_path: getVal("set-scrcpy-path", "scrcpy").trim() || "scrcpy",
+  };
+
+  const saved = await callApi("save_settings", [payload], "Save Settings");
+  if (saved) _applySettingsLive(saved, false);
+}
+
+async function resetAppSettings() {
+  if (!confirm("সব সেটিংস ডিফল্ট ভ্যালুতে রিসেট করতে চান?")) return;
+  const saved = await callApi("reset_settings", [], "Reset Settings");
+  if (saved) _applySettingsLive(saved, false);
+}
+
+async function pickSaveDir() {
+  const dir = await callApi("pick_save_dir_dialog", [], "Pick Save Folder", false);
+  if (dir) {
+    const el = document.getElementById("set-save-dir");
+    if (el) el.value = dir;
+    toast(`📂 সিলেক্ট হয়েছে: ${dir} — সেভ করতে 'Save All Settings' চাপুন।`);
+  }
+}
+
+async function openDataFolder() {
+  await callApi("open_data_folder", [], "Open Data Folder");
+}
+
+async function clearAppCaches() {
+  if (state.thumbCache) state.thumbCache.clear();
+  await callApi("clear_app_caches", [], "Clear Cache");
+}
+
+async function checkEnvSettings() {
+  const data = await callApi("check_environment", [], "Environment Check", true);
+  if (data && data.summary) {
+    const el = document.getElementById("set-env-out");
+    if (el) el.textContent = data.summary;
+  }
+}
+
+async function exportSettings() {
+  await callApi("export_settings_dialog", [], "Export Settings");
+}
+
+async function importSettings() {
+  const loaded = await callApi("import_settings_dialog", [], "Import Settings");
+  if (loaded) _applySettingsLive(loaded, false);
+}
+
+/* ─── Built-in ADB & scrcpy Auto-Installer ─── */
+state.toolInstallTimer = null;
+state.missingToolTarget = "both";
+
+function openSettingsPage() {
+  const btn = document.querySelector('.nav-btn[data-page="settings"]');
+  switchPage("settings", btn);
+}
+
+async function refreshToolsStatus() {
+  const st = await callApi("check_tools_status", [], "", false, false);
+  if (!st) return;
+  const adbOk = !!(st.adb && st.adb.installed);
+  const scOk = !!(st.scrcpy && st.scrcpy.installed);
+
+  const adbBadge = document.getElementById("tool-st-adb");
+  const scBadge = document.getElementById("tool-st-scrcpy");
+  if (adbBadge) {
+    adbBadge.className = "badge" + (adbOk ? "" : " badge-warn");
+    adbBadge.textContent = adbOk ? `ADB: ✅ Ready${st.adb.managed ? " (Managed)" : ""}` : "ADB: ❌ Missing";
+    adbBadge.title = (st.adb && (st.adb.path || st.adb.version)) || "";
+  }
+  if (scBadge) {
+    scBadge.className = "badge" + (scOk ? "" : " badge-warn");
+    scBadge.textContent = scOk ? `scrcpy: ✅ Ready${st.scrcpy.managed ? " (Managed)" : ""}` : "scrcpy: ❌ Missing";
+    scBadge.title = (st.scrcpy && (st.scrcpy.path || st.scrcpy.version)) || "";
+  }
+
+  const banner = document.getElementById("tools-missing-banner");
+  const msgEl = document.getElementById("tools-missing-msg");
+  const btnEl = document.getElementById("btn-banner-install");
+  if (banner && msgEl && btnEl) {
+    if (!adbOk || !scOk) {
+      if (!adbOk && !scOk) {
+        state.missingToolTarget = "both";
+        msgEl.textContent = "পিসিতে ADB এবং scrcpy পাওয়া যায়নি — অ্যাপের ফুল পোটেনশিয়াল পেতে ১-ক্লিকে ইনস্টল করুন।";
+        btnEl.textContent = "⚡ Install ADB & scrcpy";
+      } else if (!adbOk) {
+        state.missingToolTarget = "adb";
+        msgEl.textContent = "পিসিতে ADB (Platform Tools) পাওয়া যায়নি — ১-ক্লিকে ডাউনলোড ও সেটআপ করুন।";
+        btnEl.textContent = "⬇️ Install ADB";
+      } else {
+        state.missingToolTarget = "scrcpy";
+        msgEl.textContent = "পিসিতে scrcpy পাওয়া যায়নি — স্ক্রিন মিররিং, ক্যামেরা ও মাইক ফিচারের জন্য ১-ক্লিকে ইনস্টল করুন।";
+        btnEl.textContent = "⬇️ Install scrcpy";
+      }
+      banner.classList.add("open");
+    } else {
+      banner.classList.remove("open");
+    }
+  }
+}
+
+function installMissingFromBanner() {
+  openSettingsPage();
+  startToolInstall(state.missingToolTarget || "both");
+}
+
+async function startToolInstall(target) {
+  const res = await callApi("install_tool", [target], `Install ${String(target).toUpperCase()}`);
+  if (!res || !res.started) return;
+  const box = document.getElementById("tool-inst-box");
+  if (box) box.classList.add("active");
+  if (state.toolInstallTimer) clearInterval(state.toolInstallTimer);
+  state.toolInstallTimer = setInterval(async () => {
+    const st = await callApi("poll_tool_install", [], "", false, false);
+    if (!st) return;
+    const lbl = document.getElementById("tool-inst-label");
+    const meta = document.getElementById("tool-inst-meta");
+    const fill = document.getElementById("tool-inst-fill");
+    if (lbl) lbl.textContent = `⏳ ${st.stage || "Installing..."}`;
+    if (meta) {
+      const extra = st.done && st.total ? ` • ${st.done} / ${st.total}${st.speed ? ` • ${st.speed}` : ""}` : "";
+      meta.textContent = `${st.pct || 0}%${extra}`;
+    }
+    if (fill) fill.style.width = `${Math.min(100, Math.max(0, st.pct || 0))}%`;
+
+    if (!st.active) {
+      clearInterval(state.toolInstallTimer);
+      state.toolInstallTimer = null;
+      if (box) box.classList.remove("active");
+      if (st.error) {
+        logConsole("❌ Tool Install", st.error, true);
+        toast(st.error, true);
+      } else if (st.finished_msg) {
+        logConsole("✔ Tool Install", st.finished_msg);
+        toast(st.finished_msg);
+        if (st.updated_settings) _applySettingsLive(st.updated_settings, false);
+        await refreshToolsStatus();
+        await checkEnvSettings();
+        await refreshDevices();
+      }
+    }
+  }, 350);
+}
+
+async function cancelToolInstall() {
+  await callApi("cancel_tool_install", [], "Cancel Tool Install");
+}
+
+async function addToolsToPath() {
+  await callApi("add_tools_to_user_path", [], "Add Tools to PATH");
+}
+
+/* ─── Startup Bootstrap ─── */
+window.addEventListener("pywebviewready", async () => {
+  initDropZone();
+  initUiInspectorCanvas();
+
+  // Load & apply persistent app_settings.json first
+  await loadAppSettings(true);
+  await refreshToolsStatus();
+
+  logConsole("⚡ ADB Control Pro", "Ultra-Modern PyWebView UI Ready!");
+  await refreshDevices();
+  await loadMacros();
+  // Auto-Start Auto-Reconnect Watchdog on launch (respects Settings)
+  if (state.settings.auto_start_watchdog !== false) {
+    await toggleWatchdog();
+  }
 });

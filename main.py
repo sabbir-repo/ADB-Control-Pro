@@ -48,12 +48,14 @@ class MenuItem:
 
 
 class ADB:
+    BINARY: str = "adb"
+
     def __init__(self, serial: Optional[str] = None, timeout: int = 30):
         self.serial = serial
         self.timeout = timeout
 
     def _cmd(self) -> List[str]:
-        base = ["adb"]
+        base = [self.BINARY or "adb"]
         if self.serial:
             base += ["-s", self.serial]
         return base
@@ -91,7 +93,7 @@ class ADB:
     @staticmethod
     def run_global(args: List[str], check: bool = True, timeout: Optional[int] = 30) -> str:
         """Runs a server-level ADB command WITHOUT `-s <serial>` (safe for multi-device)."""
-        cmd = ["adb"] + args
+        cmd = [ADB.BINARY or "adb"] + args
         effective_timeout = None if timeout == 0 else timeout
         try:
             proc = subprocess.run(
@@ -118,7 +120,7 @@ class ADB:
     def list_devices() -> List[dict]:
         try:
             proc = subprocess.run(
-                ["adb", "devices", "-l"],
+                [ADB.BINARY or "adb", "devices", "-l"],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -247,7 +249,7 @@ class ADB:
             cap = self.shell(f"screencap -p {shlex.quote(remote)}", check=False)
             check_sz = self.shell(f"ls -s {shlex.quote(remote)}", check=False)
             if check_sz and "No such file" not in check_sz and not check_sz.strip().startswith("0 "):
-                self.run(["pull", remote, local_path])
+                self.pull(remote, local_path)
                 if os.path.exists(local_path) and os.path.getsize(local_path) > 100:
                     return f"Saved: {local_path}"
         finally:
@@ -264,8 +266,8 @@ class ADB:
         seconds = max(1, min(180, seconds))
         remote = f"/sdcard/__rec_{int(time.time())}.mp4"
         self.shell(f"screenrecord --time-limit {seconds} {shlex.quote(remote)}", timeout=seconds + 30)
-        self.run(["pull", remote, local_path], timeout=0)
-        self.shell(f"rm {shlex.quote(remote)}", check=False)
+        self.pull(remote, local_path)
+        self.shell(f"rm -f {shlex.quote(remote)}", check=False)
         return f"Saved: {local_path}"
 
     @staticmethod
@@ -369,6 +371,15 @@ class ADB:
             progress_callback(total_bytes, total_bytes, 100.0, total_bytes / elapsed)
         return out
 
+    @staticmethod
+    def _sanitize_win_filename(name: str) -> str:
+        """Replaces Windows-illegal filename characters (`: * ? " < > |`) safely."""
+        if os.name != "nt" or not name:
+            return name
+        for ch in '<>:"/\\|?*':
+            name = name.replace(ch, "_")
+        return name.rstrip(". ") or "file"
+
     def pull(
         self,
         remote_path: str,
@@ -379,16 +390,27 @@ class ADB:
         remote_norm = remote_path.replace("\\", "/")
         total_bytes = self.get_remote_size(remote_norm)
 
-        if os.path.isdir(local_path):
-            base_name = os.path.basename(remote_norm.rstrip("/"))
-            target_local = os.path.join(local_path, base_name) if base_name else local_path
+        abs_local = os.path.abspath(local_path)
+        if os.path.isdir(abs_local):
+            base_name = self._sanitize_win_filename(os.path.basename(remote_norm.rstrip("/")))
+            target_local = os.path.join(abs_local, base_name) if base_name else abs_local
+            pull_cwd = abs_local
+            pull_dst = "."
         else:
-            target_local = local_path
+            parent_dir = os.path.dirname(abs_local) or os.getcwd()
+            safe_base = self._sanitize_win_filename(os.path.basename(abs_local))
+            os.makedirs(parent_dir, exist_ok=True)
+            target_local = os.path.join(parent_dir, safe_base)
+            # Passing cwd=parent_dir + relative filename avoids Windows `adb.exe` drive-root bug
+            # (e.g. `adb pull ... E:\WifiConfigStore.xml` fails in AOSP adb with ENOENT on drive roots!)
+            pull_cwd = parent_dir
+            pull_dst = safe_base
 
-        cmd = self._cmd() + ["pull", remote_norm, local_path]
+        cmd = self._cmd() + ["pull", remote_norm, pull_dst]
         try:
             proc = subprocess.Popen(
                 cmd,
+                cwd=pull_cwd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -442,7 +464,22 @@ class ADB:
     )
 
     _PROTECTED_RM_PATHS = frozenset(
-        {"/", "/system", "/data", "/data/data", "/data/app", "/vendor", "/product", "/proc", "/dev", "/sys", "/sdcard"}
+        {
+            "/",
+            "/system",
+            "/data",
+            "/data/data",
+            "/data/app",
+            "/vendor",
+            "/product",
+            "/proc",
+            "/dev",
+            "/sys",
+            "/sdcard",
+            "/storage",
+            "/storage/emulated",
+            "/storage/emulated/0",
+        }
     )
 
     @classmethod
@@ -454,10 +491,10 @@ class ADB:
             raise ADBError(f"নিরাপত্তার কারণে সিস্টেমের মূল পাথ '{clean or '/'}' ডিলিট করা ব্লক করা হয়েছে।")
         return clean
 
-    def has_root(self, timeout: int = 4) -> bool:
+    def has_root(self, timeout: int = 8) -> bool:
         """Returns True if working `su` root (uid=0) is granted to ADB shell without blocking."""
         try:
-            out = self.shell("timeout 3 su -c id 2>/dev/null || su -c id 2>/dev/null", check=False, timeout=timeout)
+            out = self.shell("timeout 5 su -c id 2>/dev/null || su -c id 2>/dev/null", check=False, timeout=timeout)
             return "uid=0" in (out or "")
         except Exception:
             return False
@@ -565,7 +602,7 @@ class ADB:
         progress_callback: Optional[Callable[[int, int, float, float], None]] = None,
         cancel_event: Optional[threading.Event] = None,
     ) -> str:
-        """Pulls a root-protected file/folder by staging a readable copy in /data/local/tmp."""
+        """Pulls a root-protected file/folder by staging a shell-readable (SELinux-relabeled) copy in /data/local/tmp."""
         clean = (remote_path or "").strip().rstrip("/") or "/"
         base = os.path.basename(clean) or "root_item"
         stamp = f"{int(time.time())}_{secrets.token_hex(3)}"
@@ -573,7 +610,11 @@ class ADB:
         stage_item = f"{stage_dir}/{base}"
         try:
             self.root_shell(
-                f"mkdir -p {stage_dir} && cp -r {shlex.quote(clean)} {shlex.quote(stage_item)} && chmod -R a+rX {stage_dir}",
+                f"mkdir -p {stage_dir} && "
+                f"cp -r {shlex.quote(clean)} {shlex.quote(stage_item)} && "
+                f"chown -R shell:shell {stage_dir} 2>/dev/null || true; "
+                f"chcon -R u:object_r:shell_data_file:s0 {stage_dir} 2>/dev/null || true; "
+                f"chmod -R 755 {stage_dir}",
                 check=True,
                 timeout=30,
             )
@@ -1086,6 +1127,334 @@ class ADB:
         sec = ms // 1000
         label = f"{sec // 60} min" if sec >= 60 else f"{sec} sec"
         return f"Screen Timeout set to {label} ({ms} ms)"
+
+    # -------- Total Silent Audio Mute & Restore (for Screen-Off Mirroring) --------
+    SILENT_AUDIO_STREAMS = (3, 5, 2, 1)  # 3=Media, 5=Notification, 2=Ring, 1=System
+
+    def get_audio_volumes(self) -> Dict[int, int]:
+        """
+        Reads current volume index for Media(3), Notification(5), Ring(2) & System(1) streams.
+        Uses `cmd media_session volume --get` with automatic `dumpsys audio` fallback (for Samsung One UI etc.).
+        """
+        import re
+
+        cmds = [
+            f"echo '__S{st}__'; (cmd media_session volume --stream {st} --get 2>&1 || media volume --stream {st} --get 2>&1)"
+            for st in self.SILENT_AUDIO_STREAMS
+        ]
+        raw = self.shell("; ".join(cmds), check=False, timeout=8)
+        vols: Dict[int, int] = {}
+        for st in self.SILENT_AUDIO_STREAMS:
+            marker = f"__S{st}__"
+            if marker not in (raw or ""):
+                continue
+            seg = raw.split(marker, 1)[1].split("__S", 1)[0]
+            m = re.search(r"volume\s+is\s+(\d+)", seg, flags=re.IGNORECASE)
+            if m:
+                vols[st] = int(m.group(1))
+
+        # Universal fallback via `dumpsys audio` if any stream wasn't reported by media_session (e.g. Samsung One UI)
+        if len(vols) < len(self.SILENT_AUDIO_STREAMS):
+            dump = self.shell(
+                "dumpsys audio | grep -A 8 -E '^- STREAM_(MUSIC|NOTIFICATION|RING|SYSTEM):'",
+                check=False,
+                timeout=8,
+            )
+            stream_map = {
+                "STREAM_MUSIC": 3,
+                "STREAM_NOTIFICATION": 5,
+                "STREAM_RING": 2,
+                "STREAM_SYSTEM": 1,
+            }
+            cur_stream: Optional[int] = None
+            muted_flag = False
+            for line in (dump or "").splitlines():
+                s = line.strip()
+                m_hdr = re.match(r"^- (STREAM_(?:MUSIC|NOTIFICATION|RING|SYSTEM)):", s)
+                if m_hdr:
+                    cur_stream = stream_map[m_hdr.group(1)]
+                    muted_flag = False
+                    continue
+                if cur_stream is None or cur_stream in vols:
+                    continue
+                if s.startswith("Muted:"):
+                    muted_flag = "true" in s.lower()
+                    if muted_flag:
+                        vols[cur_stream] = 0
+                elif not muted_flag and ("(speaker):" in s or s.startswith("streamVolume:")):
+                    m_spk = re.search(r"\(speaker\):\s*(\d+)", s)
+                    m_sv = re.search(r"streamVolume:\s*(\d+)", s)
+                    if m_spk:
+                        vols[cur_stream] = int(m_spk.group(1))
+                    elif m_sv:
+                        vols[cur_stream] = int(m_sv.group(1))
+        return vols
+
+    def mute_phone_total(self) -> dict:
+        """
+        Snapshots current phone audio state and enforces 100% silence on the phone across Android 8–15:
+        1. Attempts `cmd media_session volume --set 0` on Media/Notification/Ring/System streams.
+        2. Verifies STREAM_MUSIC: on Android 13–15 OEMs that ignore `--set 0`, uses hardware
+           `input keyevent KEYCODE_VOLUME_MUTE` (which reliably mutes STREAM_MUSIC to 0).
+        3. Enables `cmd notification set_dnd total` if DND was off (silences rings, notifications & alerts).
+        Returns a restore snapshot dict for `restore_phone_audio()`.
+        """
+        before_vols = self.get_audio_volumes()
+        zen_before = self.shell("settings get global zen_mode", check=False, timeout=5).strip()
+
+        # Step 1: Try setting all streams to 0 directly (works on Android 8–12 & many ROMs)
+        cmds = [
+            f"(cmd media_session volume --stream {st} --set 0 2>/dev/null || media volume --stream {st} --set 0 2>/dev/null)"
+            for st in self.SILENT_AUDIO_STREAMS
+        ]
+        self.shell("; ".join(cmds), check=False, timeout=8)
+
+        # Step 2: Verify STREAM_MUSIC actually reached 0; if Android 13–15 ignored --set 0, toggle KEYCODE_VOLUME_MUTE
+        after_set = self.get_audio_volumes()
+        used_mute_key = False
+        used_stream_set = any(
+            before_vols.get(st, 0) > 0 and after_set.get(st, before_vols.get(st, 0)) == 0
+            for st in self.SILENT_AUDIO_STREAMS
+        )
+        if after_set.get(3, 0) > 0:
+            self.shell("input keyevent KEYCODE_VOLUME_MUTE", check=False, timeout=5)
+            used_mute_key = True
+
+        # Step 3: Enable Total Silence DND if it wasn't already enabled (mutes Ring/Notif/System pings on Android 13–15)
+        used_dnd = False
+        if zen_before in ("0", "", "null"):
+            self.shell("cmd notification set_dnd total", check=False, timeout=5)
+            used_dnd = True
+
+        return {
+            "volumes": before_vols,
+            "used_stream_set": used_stream_set,
+            "used_mute_key": used_mute_key,
+            "used_dnd": used_dnd,
+        }
+
+    def restore_phone_audio(self, snapshot: dict) -> None:
+        """Restores phone audio streams, mute-key state, and DND back to exact pre-mirroring state."""
+        if not snapshot or not isinstance(snapshot, dict):
+            return
+        # Support both rich dict snapshot and legacy {stream: level} dict
+        if "volumes" in snapshot:
+            vols = snapshot.get("volumes") or {}
+            used_stream_set = bool(snapshot.get("used_stream_set"))
+            used_mute_key = bool(snapshot.get("used_mute_key"))
+            used_dnd = bool(snapshot.get("used_dnd"))
+        else:
+            vols = snapshot
+            used_stream_set = True
+            used_mute_key = False
+            used_dnd = False
+
+        if used_dnd:
+            self.shell("cmd notification set_dnd off", check=False, timeout=5)
+
+        if used_mute_key:
+            # Only toggle mute key back if STREAM_MUSIC is still muted at 0
+            cur = self.get_audio_volumes()
+            if cur.get(3, 0) == 0 and vols.get(3, 0) > 0:
+                self.shell("input keyevent KEYCODE_VOLUME_MUTE", check=False, timeout=5)
+
+        if used_stream_set and vols:
+            cmds = [
+                f"(cmd media_session volume --stream {int(st)} --set {max(0, int(lvl))} 2>/dev/null || media volume --stream {int(st)} --set {max(0, int(lvl))} 2>/dev/null)"
+                for st, lvl in vols.items()
+            ]
+            if cmds:
+                self.shell("; ".join(cmds), check=False, timeout=8)
+
+    # -------- Kernel Physical Touch Lock (Root EVIOCGRAB — 100% Crash-Safe Auto-Release) --------
+    @staticmethod
+    def _build_arm64_evgrab_elf() -> bytes:
+        """
+        Builds a tiny (~260-byte) static Linux aarch64 ELF64 binary that calls:
+          openat(AT_FDCWD, argv[1], O_RDONLY, 0) -> ioctl(fd, EVIOCGRAB=0x40044590, 1)
+          -> write(1, "LOCKED\\n", 7) -> read(0, sp, 1) -> exit_group(0).
+        While running, 100% of physical finger touches are grabbed away from Android InputReader
+        while PC scrcpy InputManager injection continues working smoothly.
+        The instant stdin closes (scrcpy exit, disconnect, or crash), the Linux kernel
+        automatically releases EVIOCGRAB so the touchscreen can never get stuck locked.
+        """
+        import struct
+
+        base_vaddr = 0x400000
+        ehdr_size = 64
+        phdr_size = 56
+        code_off = ehdr_size + phdr_size  # 120 (0x78)
+
+        code_items: List[tuple] = []
+        labels: Dict[str, int] = {}
+
+        def emit(word: int) -> None:
+            code_items.append(("W", word))
+
+        def label(name: str) -> None:
+            labels[name] = len(code_items)
+
+        emit(0xF94003E0)                  # ldr x0, [sp]          (argc)
+        emit(0xF100081F)                  # cmp x0, #2
+        code_items.append(("B_LT", "fail"))
+        emit(0xF9400BE1)                  # ldr x1, [sp, #16]     (argv[1])
+        emit(0x92800C60)                  # movn x0, #99          (-100 = AT_FDCWD)
+        emit(0xD2800002)                  # movz x2, #0           (O_RDONLY)
+        emit(0xD2800003)                  # movz x3, #0
+        emit(0xD2800708)                  # movz x8, #56          (SYS_openat)
+        emit(0xD4000001)                  # svc #0
+        code_items.append(("TBNZ63", "fail"))
+        emit(0xD288B201)                  # movz x1, #0x4590
+        emit(0xF2A80081)                  # movk x1, #0x4004, lsl #16  (EVIOCGRAB)
+        emit(0xD2800022)                  # movz x2, #1
+        emit(0xD28003A8)                  # movz x8, #29          (SYS_ioctl)
+        emit(0xD4000001)                  # svc #0
+        code_items.append(("CBNZ0", "fail"))
+        emit(0xD2800020)                  # movz x0, #1           (stdout)
+        code_items.append(("ADR1", "msg"))
+        emit(0xD28000E2)                  # movz x2, #7           (len("LOCKED\n"))
+        emit(0xD2800808)                  # movz x8, #64          (SYS_write)
+        emit(0xD4000001)                  # svc #0
+        emit(0xD10043FF)                  # sub sp, sp, #16       (scratch buffer)
+        emit(0xD2800000)                  # movz x0, #0           (stdin)
+        emit(0x910003E1)                  # mov x1, sp
+        emit(0xD2800022)                  # movz x2, #1           (blocks until EOF)
+        emit(0xD28007E8)                  # movz x8, #63          (SYS_read)
+        emit(0xD4000001)                  # svc #0
+        emit(0xD2800000)                  # movz x0, #0
+        emit(0xD2800BC8)                  # movz x8, #94          (SYS_exit_group)
+        emit(0xD4000001)                  # svc #0
+        label("fail")
+        emit(0xD2800040)                  # movz x0, #2
+        emit(0xD2800BC8)                  # movz x8, #94          (SYS_exit_group)
+        emit(0xD4000001)                  # svc #0
+        label("msg")
+
+        words: List[int] = []
+        for i, (kind, arg) in enumerate(code_items):
+            if kind == "W":
+                words.append(arg)
+            elif kind == "B_LT":
+                delta = labels[arg] - i
+                words.append(0x5400000B | ((delta & 0x7FFFF) << 5))
+            elif kind == "TBNZ63":
+                delta = labels[arg] - i
+                words.append(0xB7F80000 | ((delta & 0x3FFF) << 5))
+            elif kind == "CBNZ0":
+                delta = labels[arg] - i
+                words.append(0xB5000000 | ((delta & 0x7FFFF) << 5))
+            elif kind == "ADR1":
+                byte_delta = (labels[arg] - i) * 4
+                immlo = byte_delta & 0x3
+                immhi = (byte_delta >> 2) & 0x7FFFF
+                words.append(0x10000001 | (immlo << 29) | (immhi << 5))
+
+        code_bytes = b"".join(struct.pack("<I", w) for w in words) + b"LOCKED\n\x00"
+        total_size = code_off + len(code_bytes)
+
+        ehdr = struct.pack(
+            "<16sHHIQQQIHHHHHH",
+            b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 8,
+            2, 183, 1,
+            base_vaddr + code_off, ehdr_size, 0, 0,
+            ehdr_size, phdr_size, 1, 0, 0, 0,
+        )
+        phdr = struct.pack(
+            "<IIQQQQQQ",
+            1, 5, 0, base_vaddr, base_vaddr, total_size, total_size, 0x1000,
+        )
+        return ehdr + phdr + code_bytes
+
+    def detect_touchscreen_device(self) -> str:
+        """Detects the physical touchscreen `/dev/input/eventX` node via `getevent -lp`."""
+        import re
+
+        raw = self.shell("getevent -lp 2>/dev/null", check=False, timeout=8)
+        current_dev = ""
+        fallback_dev = ""
+        for line in (raw or "").splitlines():
+            m = re.match(r"add device \d+:\s*(/dev/input/event\d+)", line.strip())
+            if m:
+                current_dev = m.group(1)
+                continue
+            if current_dev:
+                if "ABS_MT_POSITION_X" in line or "0035  :" in line:
+                    return current_dev
+                if not fallback_dev and any(k in line.lower() for k in ("touchscreen", "sec_touch", "goodix", "synaptics", "ilitek", "focal")):
+                    fallback_dev = current_dev
+        return fallback_dev
+
+    def start_physical_touch_lock(self) -> dict:
+        """
+        Starts an exclusive Linux EVIOCGRAB touch-lock on a rooted ARM64 Android device.
+        Returns `{"proc": Popen, "device": "/dev/input/eventX", "mode": "evgrab"}`.
+        Closing `proc.stdin` / terminating `proc` releases physical touch immediately.
+        """
+        import tempfile
+
+        if not self.has_root():
+            raise ADBError(
+                "🔒 ফোনের ফিজিক্যাল টাচ লক করার জন্য রুটেড ডিভাইস (`su`) প্রয়োজন।\n"
+                "নন-রুট ফোনে 'Lock Phone Touch' আনচেক রেখে মিরর করুন।"
+            )
+
+        touch_dev = self.detect_touchscreen_device()
+        if not touch_dev:
+            raise ADBError("ফোনের টাচস্ক্রিন ইনপুট ডিভাইস (`/dev/input/eventX`) শনাক্ত করা যায়নি।")
+
+        abi = self.shell("getprop ro.product.cpu.abi", check=False, timeout=5).strip().lower()
+        if "arm64" not in abi and "aarch64" not in abi:
+            raise ADBError(f"অটো-সেফ EVIOCGRAB টাচ লক বর্তমানে ARM64 (`arm64-v8a`) রুটেড ফোনে সাপোর্ট করে (ডিভাইস ABI: {abi or 'unknown'})।")
+
+        remote_bin = "/data/local/tmp/__adb_evgrab"
+        elf_bytes = self._build_arm64_evgrab_elf()
+        fd, tmp_local = tempfile.mkstemp(prefix="adb_evgrab_")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(elf_bytes)
+            self.push(tmp_local, remote_bin)
+        finally:
+            try:
+                os.remove(tmp_local)
+            except OSError:
+                pass
+        self.shell(f"chmod 755 {remote_bin}", check=False, timeout=5)
+
+        cmd = self._cmd() + ["shell", f"su -c {shlex.quote(f'{remote_bin} {touch_dev}')}"]
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+
+        # Wait up to 4s for "LOCKED" confirmation from the ELF helper
+        ready_line = ""
+        err_holder: List[str] = []
+
+        def _read_first():
+            try:
+                nonlocal ready_line
+                ready_line = (proc.stdout.readline() or "").strip() if proc.stdout else ""
+            except Exception as exc:
+                err_holder.append(str(exc))
+
+        t = threading.Thread(target=_read_first, daemon=True)
+        t.start()
+        t.join(timeout=4.0)
+
+        if ready_line != "LOCKED":
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+                proc.terminate()
+            except Exception:
+                pass
+            raise ADBError(f"ফিজিক্যাল টাচ লক চালু করা যায়নি ({touch_dev}): {ready_line or ''.join(err_holder) or 'timeout'}")
+
+        return {"proc": proc, "device": touch_dev, "mode": "evgrab"}
 
     def set_airplane_mode(self, enabled: bool) -> str:
         """Toggles Airplane Mode cleanly (uses Root broadcast when rooted, or Android 11+ cmd connectivity)."""
@@ -1697,13 +2066,13 @@ class ADB:
         return items
 
     def list_directory_entries(self, remote_dir: str, use_root: bool = False) -> List[dict]:
-        """Lists folders and files inside remote_dir via ls -la (supports Root Mode for /data/data, /system)."""
+        """Lists folders and files inside remote_dir via `ls -lat` (Latest modified first, with exact byte sizes & permissions)."""
         clean_dir = (remote_dir or "/sdcard").strip()
         if clean_dir != "/":
             clean_dir = clean_dir.rstrip("/")
-        # Trailing slash forces Android toybox `ls -la /sdcard/` to follow directory symlinks!
+        # Trailing slash forces Android toybox `ls -lat /sdcard/` to follow directory symlinks and sort newest-first down to seconds!
         ls_target = "/" if clean_dir == "/" else f"{clean_dir}/"
-        cmd = f"ls -la {shlex.quote(ls_target)}"
+        cmd = f"ls -lat {shlex.quote(ls_target)}"
         raw = self.root_shell(cmd, check=False, timeout=12) if use_root else self.shell(cmd, check=False, timeout=12)
         if not raw:
             return []
@@ -1715,6 +2084,7 @@ class ADB:
 
         dirs: List[dict] = []
         files: List[dict] = []
+        seq = 0
         for line in raw.splitlines():
             line = line.strip()
             if not line or line.startswith("total ") or line.startswith("ls:"):
@@ -1723,6 +2093,7 @@ class ADB:
             if len(parts) < 8:
                 continue
             perms = parts[0]
+            owner = f"{parts[2]}:{parts[3]}"
             size_str = parts[4]
             date_str = f"{parts[5]} {parts[6]}"
             name = parts[7]
@@ -1735,11 +2106,13 @@ class ADB:
             is_dir = perms.startswith("d") or perms.startswith("l")
             full_path = f"/{name}" if clean_dir == "/" else f"{clean_dir}/{name}"
 
+            size_bytes = 0
             if is_dir:
                 size_fmt = "<DIR>"
             else:
                 try:
                     sz = int(size_str)
+                    size_bytes = sz
                     if sz >= 1024 * 1024 * 1024:
                         size_fmt = f"{sz / (1024 * 1024 * 1024):.2f} GB"
                     elif sz >= 1024 * 1024:
@@ -1751,26 +2124,640 @@ class ADB:
                 except ValueError:
                     size_fmt = size_str
 
+            seq += 1
             entry = {
                 "name": name,
                 "type": "dir" if is_dir else "file",
                 "size": size_fmt,
+                "size_bytes": size_bytes,
                 "modified": date_str,
+                "perms": perms,
+                "owner": owner,
                 "path": full_path,
+                "order": seq,  # exact newest-first rank from Android `ls -lat`
             }
             if is_dir:
                 dirs.append(entry)
             else:
                 files.append(entry)
 
-        dirs.sort(key=lambda x: x["name"].lower())
-        files.sort(key=lambda x: x["name"].lower())
+        # Preserve newest-modified-first order from `ls -lat` (folders first, then files — both latest first)
         return dirs + files
 
     def rename_path(self, old_path: str, new_path: str, use_root: bool = False) -> str:
         """Renames or moves a file/folder on the device."""
         cmd = f"mv {shlex.quote(old_path)} {shlex.quote(new_path)}"
         return self.root_shell(cmd, check=True) if use_root else self.shell(cmd, check=True)
+
+    @staticmethod
+    def _normalize_remote(p: str) -> str:
+        s = (p or "").strip()
+        if not s:
+            return ""
+        return "/" if s == "/" else s.rstrip("/")
+
+    def _exec_fs(self, cmd: str, use_root: bool = False, check: bool = True, timeout: int = 30) -> str:
+        return self.root_shell(cmd, check=check, timeout=timeout) if use_root else self.shell(cmd, check=check, timeout=timeout)
+
+    def copy_paths(self, sources: List[str], dest_dir: str, use_root: bool = False) -> int:
+        """Copies one or more files/folders into `dest_dir` (auto-generates `_copy` name when duplicating in same dir)."""
+        dst_dir = self._normalize_remote(dest_dir)
+        if not dst_dir:
+            raise ADBError("টার্গেট ফোল্ডার খালি।")
+        clean_srcs = [self._normalize_remote(s) for s in (sources or []) if self._normalize_remote(s)]
+        if not clean_srcs:
+            raise ADBError("কপি করার জন্য কোনো ফাইল/ফোল্ডার সিলেক্ট করা নেই।")
+
+        count = 0
+        for src in clean_srcs:
+            if dst_dir == src or dst_dir.startswith(src + "/"):
+                raise ADBError(f"ফোল্ডারটি নিজের ভেতরেই কপি করা যাবে না: {src}")
+            base = src.rsplit("/", 1)[-1]
+            parent = src.rsplit("/", 1)[0] or "/"
+            target = f"/{base}" if dst_dir == "/" else f"{dst_dir}/{base}"
+            if parent == dst_dir or target == src:
+                # Duplicate in same folder -> pick unique `_copy` suffix
+                stem, ext = os.path.splitext(base)
+                cand = f"{stem}_copy{ext}"
+                target = f"/{cand}" if dst_dir == "/" else f"{dst_dir}/{cand}"
+                idx = 2
+                while idx <= 50:
+                    exists = self._exec_fs(f"[ -e {shlex.quote(target)} ] && echo YES || echo NO", use_root=use_root, check=False, timeout=6)
+                    if "YES" not in (exists or ""):
+                        break
+                    cand = f"{stem}_copy_{idx}{ext}"
+                    target = f"/{cand}" if dst_dir == "/" else f"{dst_dir}/{cand}"
+                    idx += 1
+            self._exec_fs(f"cp -r {shlex.quote(src)} {shlex.quote(target)}", use_root=use_root, check=True, timeout=60)
+            count += 1
+        return count
+
+    def move_paths(self, sources: List[str], dest_dir: str, use_root: bool = False) -> int:
+        """Moves (Cut & Paste) one or more files/folders into `dest_dir`."""
+        dst_dir = self._normalize_remote(dest_dir)
+        if not dst_dir:
+            raise ADBError("টার্গেট ফোল্ডার খালি।")
+        clean_srcs = [self._normalize_remote(s) for s in (sources or []) if self._normalize_remote(s)]
+        if not clean_srcs:
+            raise ADBError("মুভ করার জন্য কোনো ফাইল/ফোল্ডার সিলেক্ট করা নেই।")
+
+        count = 0
+        for src in clean_srcs:
+            self._assert_safe_rm_path(src)
+            if dst_dir == src or dst_dir.startswith(src + "/"):
+                raise ADBError(f"ফোল্ডারটি নিজের ভেতরেই মুভ করা যাবে না: {src}")
+            base = src.rsplit("/", 1)[-1]
+            target = f"/{base}" if dst_dir == "/" else f"{dst_dir}/{base}"
+            if target == src:
+                continue
+            self._exec_fs(f"mv {shlex.quote(src)} {shlex.quote(target)}", use_root=use_root, check=True, timeout=60)
+            count += 1
+        return count
+
+    def get_path_info(self, remote_path: str, use_root: bool = False) -> dict:
+        """Reads detailed Properties (`stat`, `du -sh`, `ls -ld`) for a file or folder."""
+        clean = self._normalize_remote(remote_path)
+        if not clean:
+            raise ADBError("ফাইল/ফোল্ডারের পাথ খালি।")
+        cmd = (
+            f"ls -ld {shlex.quote(clean)} 2>&1; "
+            f"echo '__DU__'; du -sh {shlex.quote(clean)} 2>/dev/null; "
+            f"echo '__STAT__'; stat {shlex.quote(clean)} 2>/dev/null"
+        )
+        raw = self._exec_fs(cmd, use_root=use_root, check=False, timeout=12)
+        parts = (raw or "").split("__DU__")
+        ls_line = parts[0].strip() if parts else ""
+        rest = parts[1] if len(parts) > 1 else ""
+        du_line = rest.split("__STAT__")[0].strip() if "__STAT__" in rest else rest.strip()
+        stat_txt = rest.split("__STAT__")[1].strip() if "__STAT__" in rest else ""
+        du_size = du_line.split()[0] if du_line else ""
+        return {
+            "path": clean,
+            "name": clean.rsplit("/", 1)[-1] or "/",
+            "ls": ls_line,
+            "du_size": du_size,
+            "stat": stat_txt or ls_line,
+        }
+
+    def read_text_file(self, remote_path: str, use_root: bool = False, max_bytes: int = 262144) -> str:
+        """Reads a remote text/config file (up to 256 KB) cleanly for the built-in viewer/editor."""
+        clean = self._normalize_remote(remote_path)
+        if not clean:
+            raise ADBError("ফাইলের পাথ খালি।")
+        sz_out = self._exec_fs(f"stat -c %s {shlex.quote(clean)} 2>/dev/null || wc -c < {shlex.quote(clean)} 2>/dev/null", use_root=use_root, check=False, timeout=6).strip()
+        if sz_out.isdigit() and int(sz_out) > max_bytes:
+            raise ADBError(f"ফাইলটি অনেক বড় ({self.format_bytes(int(sz_out))}) — ইন-অ্যাপ এডিটর সর্বোচ্চ {self.format_bytes(max_bytes)} সাপোর্ট করে।")
+        return self._exec_fs(f"cat {shlex.quote(clean)}", use_root=use_root, check=True, timeout=12)
+
+    def write_text_file(self, remote_path: str, content: str, use_root: bool = False) -> str:
+        """Writes UTF-8 text content cleanly to a remote file (works in Normal & Root Mode)."""
+        import tempfile
+
+        clean = self._normalize_remote(remote_path)
+        if not clean:
+            raise ADBError("ফাইলের পাথ খালি।")
+        fd, tmp_local = tempfile.mkstemp(prefix="adb_txt_")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+                f.write(content or "")
+            if use_root:
+                return self.push_root(tmp_local, clean)
+            return self.push(tmp_local, clean)
+        finally:
+            try:
+                os.remove(tmp_local)
+            except OSError:
+                pass
+
+    # -------- Deep Global File Search --------
+    _SEARCH_TYPE_EXTS = {
+        "image": frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".svg"}),
+        "video": frozenset({".mp4", ".mkv", ".mov", ".avi", ".webm", ".3gp", ".flv"}),
+        "audio": frozenset({".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac"}),
+        "doc": frozenset({".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".csv", ".json", ".xml", ".zip", ".rar", ".7z"}),
+        "apk": frozenset({".apk", ".apks", ".xapk"}),
+    }
+
+    def search_files(
+        self,
+        query: str = "",
+        root_dir: str = "/sdcard",
+        file_type: str = "all",
+        use_root: bool = False,
+        limit: int = 120,
+    ) -> List[dict]:
+        """Deep recursive file search across Android storage using `find`."""
+        q = (query or "").strip()
+        ftype = (file_type or "all").strip().lower()
+        if not q and ftype == "all":
+            raise ADBError("সার্চ করার জন্য ফাইলের নাম লিখুন অথবা একটি File Type (Image/Video/APK/Doc) সিলেক্ট করুন।")
+
+        base = self._normalize_remote(root_dir) or "/sdcard"
+        # Follow symlink for /sdcard so toybox `find` traverses into /storage/emulated/0
+        search_root = "/" if base == "/" else f"{base}/"
+        # Prune virtual kernel filesystems when searching from `/`
+        prune_clause = (
+            r"\( -path /proc -o -path /sys -o -path /dev -o -path /acct \) -prune -o "
+            if base == "/"
+            else ""
+        )
+        name_clause = f"-iname {shlex.quote('*' + q + '*')} " if q else ""
+        # Cap raw output generously before Python extension filtering
+        raw_cap = max(limit * 4, 400) if ftype != "all" else limit
+        cmd = f"find {shlex.quote(search_root)} {prune_clause}-type f {name_clause}-print 2>/dev/null | head -n {int(raw_cap)}"
+        raw = self._exec_fs(cmd, use_root=use_root, check=False, timeout=25)
+
+        exts = self._SEARCH_TYPE_EXTS.get(ftype)
+        results: List[dict] = []
+        seen = set()
+        for line in (raw or "").splitlines():
+            p = line.strip().replace("//", "/")
+            if not p or not p.startswith("/") or p in seen:
+                continue
+            name = p.rsplit("/", 1)[-1]
+            if not name:
+                continue
+            ext = os.path.splitext(name)[1].lower()
+            if exts is not None and ext not in exts:
+                continue
+            seen.add(p)
+            parent = p.rsplit("/", 1)[0] or "/"
+            results.append(
+                {
+                    "name": name,
+                    "path": p,
+                    "parent_dir": parent,
+                    "type": "file",
+                    "ext": ext,
+                }
+            )
+            if len(results) >= limit:
+                break
+        return results
+
+    # -------- ADB Port Forward & Reverse Manager --------
+    @staticmethod
+    def _normalize_port_spec(spec: str) -> str:
+        import re as _re
+
+        s = (spec or "").strip()
+        if not s:
+            raise ADBError("পোর্ট নম্বর দিন (যেমন: 8080 বা tcp:8080)।")
+        # Accept pasted URLs like http://localhost:8000 or :8000
+        m_url = _re.match(r"^https?://[^/:]+:(\d+)(?:/.*)?$", s, _re.IGNORECASE)
+        if m_url:
+            s = m_url.group(1)
+        elif s.startswith(":") and s[1:].isdigit():
+            s = s[1:]
+        if s.isdigit():
+            p = int(s)
+            if p < 1 or p > 65535:
+                raise ADBError(f"অবৈধ পোর্ট নম্বর: {s} (1–65535 হতে হবে)।")
+            return f"tcp:{p}"
+        if ":" in s:
+            proto, rest = s.split(":", 1)
+            proto_l = proto.strip().lower()
+            rest_s = rest.strip()
+            if proto_l == "tcp":
+                if not rest_s.isdigit() or not (1 <= int(rest_s) <= 65535):
+                    raise ADBError(f"অবৈধ TCP পোর্ট: {s}")
+                return f"tcp:{int(rest_s)}"
+            if proto_l in ("localabstract", "localreserved", "localfilesystem", "dev", "jdwp", "vsock", "acceptfd"):
+                return f"{proto_l}:{rest_s}"
+        return s
+
+    @staticmethod
+    def _extract_tcp_port(spec: str) -> Optional[int]:
+        s = (spec or "").strip().lower()
+        if s.startswith("tcp:"):
+            rest = s.split(":", 1)[1]
+            if rest.isdigit():
+                return int(rest)
+        return None
+
+    @staticmethod
+    def _probe_pc_tcp(port: int, timeout: float = 0.14) -> dict:
+        import socket as _sock
+
+        v4 = False
+        v6 = False
+        try:
+            with _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM) as s:
+                s.settimeout(timeout)
+                v4 = s.connect_ex(("127.0.0.1", port)) == 0
+        except Exception:
+            v4 = False
+        if not v4:
+            try:
+                with _sock.socket(_sock.AF_INET6, _sock.SOCK_STREAM) as s6:
+                    s6.settimeout(timeout)
+                    v6 = s6.connect_ex(("::1", port)) == 0
+            except Exception:
+                v6 = False
+        return {"ipv4": v4, "ipv6": v6}
+
+    def list_port_rules(self) -> dict:
+        """Lists active `adb forward` and `adb reverse` port rules for this device with live status."""
+        fwd_raw = self.run(["forward", "--list"], check=False, timeout=8)
+        rev_raw = self.run(["reverse", "--list"], check=False, timeout=8)
+
+        def _parse(txt: str, direction: str) -> List[dict]:
+            items: List[dict] = []
+            for line in (txt or "").splitlines():
+                parts = line.strip().split()
+                if len(parts) < 2:
+                    continue
+                if len(parts) >= 3:
+                    dev_col, local_s, remote_s = parts[0], parts[1], parts[2]
+                else:
+                    dev_col, local_s, remote_s = "", parts[0], parts[1]
+                if direction == "forward" and self.serial and dev_col and dev_col != self.serial:
+                    continue
+
+                # ADB semantics:
+                #   reverse <phone_spec> <pc_spec>  -> open http://localhost:<phone_port> ON PHONE
+                #   forward <pc_spec> <phone_spec>  -> open http://localhost:<pc_port> ON PC
+                if direction == "reverse":
+                    phone_s, pc_s = local_s, remote_s
+                    open_on = "phone"
+                    url_port = self._extract_tcp_port(phone_s)
+                    pc_port = self._extract_tcp_port(pc_s)
+                    status = "active"
+                    status_label = "🟢 Tunnel Active"
+                    if pc_port:
+                        probe = self._probe_pc_tcp(pc_port)
+                        if probe["ipv4"]:
+                            status = "listening"
+                            status_label = f"🟢 PC :{pc_port} Live"
+                        elif probe["ipv6"]:
+                            status = "ipv6_only"
+                            status_label = f"⚠️ PC :{pc_port} IPv6 Only"
+                        else:
+                            status = "idle"
+                            status_label = f"⚪ PC :{pc_port} এ সার্ভার বন্ধ"
+                else:
+                    pc_s, phone_s = local_s, remote_s
+                    open_on = "pc"
+                    url_port = self._extract_tcp_port(pc_s)
+                    status = "active"
+                    status_label = "🟢 PC Tunnel Active"
+                    if url_port:
+                        probe = self._probe_pc_tcp(url_port)
+                        if probe["ipv4"] or probe["ipv6"]:
+                            status = "listening"
+                            status_label = f"🟢 PC :{url_port} Tunnel Active"
+                        else:
+                            status = "idle"
+                            status_label = f"⚠️ PC :{url_port} Not Bound"
+
+                items.append(
+                    {
+                        "direction": direction,
+                        "local": local_s,
+                        "remote": remote_s,
+                        "phone_spec": phone_s,
+                        "pc_spec": pc_s,
+                        "open_on": open_on,
+                        "url": f"http://localhost:{url_port}" if url_port else "",
+                        "status": status,
+                        "status_label": status_label,
+                    }
+                )
+            return items
+
+        return {
+            "forwards": _parse(fwd_raw, "forward"),
+            "reverses": _parse(rev_raw, "reverse"),
+        }
+
+    def add_port_rule(self, direction: str, local_spec: str, remote_spec: str) -> str:
+        d = (direction or "reverse").strip().lower()
+        if d not in ("forward", "reverse"):
+            raise ADBError("Direction অবশ্যই 'forward' অথবা 'reverse' হতে হবে।")
+        loc = self._normalize_port_spec(local_spec)
+        rem = self._normalize_port_spec(remote_spec)
+        out = self.run([d, loc, rem], check=True, timeout=10)
+        return out or f"{d}: {loc} → {rem}"
+
+    def remove_port_rule(self, direction: str, local_spec: str) -> str:
+        d = (direction or "reverse").strip().lower()
+        if d not in ("forward", "reverse"):
+            raise ADBError("Direction অবশ্যই 'forward' অথবা 'reverse' হতে হবে।")
+        loc = self._normalize_port_spec(local_spec)
+        return self.run([d, "--remove", loc], check=True, timeout=8) or f"Removed {d} {loc}"
+
+    def clear_port_rules(self, direction: str = "all") -> str:
+        d = (direction or "all").strip().lower()
+        if d in ("forward", "all"):
+            self.run(["forward", "--remove-all"], check=False, timeout=8)
+        if d in ("reverse", "all"):
+            self.run(["reverse", "--remove-all"], check=False, timeout=8)
+        return f"Cleared {d} port rules"
+
+    def test_port_rule(self, direction: str, local_spec: str, remote_spec: str) -> dict:
+        """Runs a live diagnostic check on both PC & Phone ends of a forward/reverse tunnel."""
+        d = (direction or "reverse").strip().lower()
+        loc = self._normalize_port_spec(local_spec)
+        rem = self._normalize_port_spec(remote_spec)
+        loc_port = self._extract_tcp_port(loc)
+        rem_port = self._extract_tcp_port(rem)
+
+        def _phone_port_listening(p: int) -> bool:
+            hex_p = f"{p:04X}"
+            out = self.shell(
+                f"ss -tln 2>/dev/null | grep -E ':{p}\\b' || "
+                f"grep -i ':{hex_p} ' /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep ' 0A '",
+                check=False,
+                timeout=6,
+            )
+            return bool((out or "").strip())
+
+        if d == "reverse":
+            phone_p, pc_p = loc_port, rem_port
+            if not phone_p or not pc_p:
+                return {"ok_live": True, "summary": f"Reverse {loc} → {rem} অ্যাক্টিভ আছে (Non-TCP)।"}
+            phone_listen = _phone_port_listening(phone_p)
+            pc_probe = self._probe_pc_tcp(pc_p, timeout=0.35)
+            if not phone_listen:
+                return {
+                    "ok_live": False,
+                    "summary": f"❌ ফোনের পোর্ট :{phone_p}-এ ADB Reverse সকেট পাওয়া যায়নি। রুলটি আবার অ্যাড করুন।",
+                }
+            if pc_probe["ipv4"]:
+                return {
+                    "ok_live": True,
+                    "summary": (
+                        f"✅ টানেল ১০০% কাজ করছে! ফোনের ব্রাউজারে http://localhost:{phone_p} খুললেই "
+                        f"আপনার PC-র 127.0.0.1:{pc_p} সার্ভার দেখাবে।"
+                    ),
+                }
+            if pc_probe["ipv6"]:
+                return {
+                    "ok_live": False,
+                    "summary": (
+                        f"⚠️ ADB টানেল চালু আছে, কিন্তু আপনার PC সার্ভার শুধু IPv6 (::1:{pc_p})-এ চলছে! "
+                        f"ADB Reverse-এর জন্য সার্ভারটি 127.0.0.1 বা 0.0.0.0 (যেমন: --host 127.0.0.1) এ চালান।"
+                    ),
+                }
+            return {
+                "ok_live": False,
+                "summary": (
+                    f"⚠️ ADB Reverse টানেল (Phone :{phone_p} → PC :{pc_p}) ঠিকভাবে চালু আছে, "
+                    f"কিন্তু আপনার PC-র পোর্ট :{pc_p}-এ কোনো লোকাল সার্ভার চালু নেই! "
+                    f"আগে PC-তে সার্ভার চালান, তারপর ফোনে http://localhost:{phone_p} খুলুন।"
+                ),
+            }
+
+        # Forward: PC :loc_port -> Phone :rem_port
+        pc_p, phone_p = loc_port, rem_port
+        if not pc_p or not phone_p:
+            return {"ok_live": True, "summary": f"Forward {loc} → {rem} অ্যাক্টিভ আছে (Non-TCP)।"}
+        pc_probe = self._probe_pc_tcp(pc_p, timeout=0.35)
+        phone_listen = _phone_port_listening(phone_p)
+        if not (pc_probe["ipv4"] or pc_probe["ipv6"]):
+            return {
+                "ok_live": False,
+                "summary": f"❌ PC-র পোর্ট :{pc_p}-এ ADB Forward লিসেনার পাওয়া যায়নি। রুলটি আবার অ্যাড করুন।",
+            }
+        if phone_listen:
+            return {
+                "ok_live": True,
+                "summary": (
+                    f"✅ টানেল ১০০% কাজ করছে! PC-র ব্রাউজারে http://localhost:{pc_p} খুললেই "
+                    f"ফোনের :{phone_p} পোর্টে কানেক্ট হবে।"
+                ),
+            }
+        return {
+            "ok_live": False,
+            "summary": (
+                f"⚠️ ADB Forward টানেল (PC :{pc_p} → Phone :{phone_p}) ঠিকভাবে চালু আছে, "
+                f"কিন্তু ফোনের পোর্ট :{phone_p}-এ কোনো সার্ভার/অ্যাপ লিসেন করছে না!"
+            ),
+        }
+
+    # -------- App Network Request Capture Helpers --------
+    def get_app_uid(self, package_name: str) -> int:
+        """Resolves the numeric Linux UID for a given Android package name."""
+        import re as _re
+
+        pkg = (package_name or "").strip()
+        if not pkg:
+            raise ADBError("অ্যাপের প্যাকেজ নাম দিন।")
+        out = self.shell(f"pm list packages -U {shlex.quote(pkg)}", check=False, timeout=8)
+        for line in (out or "").splitlines():
+            m = _re.match(r"package:(\S+)\s+uid:(\d+)", line.strip())
+            if m and m.group(1) == pkg:
+                return int(m.group(2))
+        dump = self.shell(f"dumpsys package {shlex.quote(pkg)}", check=False, timeout=10)
+        m2 = _re.search(r"\b(?:userId|appId)=(\d+)", dump or "")
+        if m2:
+            return int(m2.group(1))
+        raise ADBError(f"'{pkg}' অ্যাপটির UID পাওয়া যায়নি (অ্যাপটি ফোনে ইনস্টল আছে কিনা দেখুন)।")
+
+    def set_global_http_proxy(self, host_port: Optional[str]) -> str:
+        """Sets or cleanly clears Android's global HTTP proxy setting."""
+        val = (host_port or "").strip()
+        if val and val != ":0":
+            return self.shell(f"settings put global http_proxy {shlex.quote(val)}", check=True, timeout=8)
+        self.shell(
+            "settings put global http_proxy :0; "
+            "settings delete global http_proxy 2>/dev/null; "
+            "settings delete global global_http_proxy_host 2>/dev/null; "
+            "settings delete global global_http_proxy_port 2>/dev/null; "
+            "true",
+            check=False,
+            timeout=8,
+        )
+        return "Global HTTP proxy cleared"
+
+    def setup_root_uid_redirect(self, uid: int, proxy_port: int, block_quic: bool = True) -> str:
+        """
+        Routes ONLY the specified app UID's HTTP (80) & HTTPS (443) traffic to local adb reverse
+        proxy port via isolated `ADBPRO_CAP` iptables chain. Zero impact on other apps.
+        """
+        self.clear_root_uid_redirect()
+        u = int(uid)
+        p = int(proxy_port)
+        cmds = [
+            "iptables -t nat -N ADBPRO_CAP 2>/dev/null || iptables -t nat -F ADBPRO_CAP",
+            "iptables -t nat -A ADBPRO_CAP -d 127.0.0.0/8 -j RETURN",
+            f"iptables -t nat -A ADBPRO_CAP -p tcp --dport 80 -j REDIRECT --to-ports {p}",
+            f"iptables -t nat -A ADBPRO_CAP -p tcp --dport 443 -j REDIRECT --to-ports {p}",
+            f"iptables -t nat -I OUTPUT 1 -m owner --uid-owner {u} -j ADBPRO_CAP",
+        ]
+        if block_quic:
+            cmds.extend(
+                [
+                    "iptables -N ADBPRO_QUIC 2>/dev/null || iptables -F ADBPRO_QUIC",
+                    "iptables -A ADBPRO_QUIC -p udp --dport 443 -j REJECT",
+                    f"iptables -I OUTPUT 1 -m owner --uid-owner {u} -j ADBPRO_QUIC",
+                    # Encourage IPv4 TCP fallback on dual-stack networks
+                    "(ip6tables -N ADBPRO_V6 2>/dev/null || ip6tables -F ADBPRO_V6) 2>/dev/null || true",
+                    "ip6tables -A ADBPRO_V6 -p udp --dport 443 -j REJECT 2>/dev/null || true",
+                    "ip6tables -A ADBPRO_V6 -p tcp --dport 443 -j REJECT 2>/dev/null || true",
+                    f"ip6tables -I OUTPUT 1 -m owner --uid-owner {u} -j ADBPRO_V6 2>/dev/null || true",
+                ]
+            )
+        script = " && ".join(cmds[:5]) + ("; " + "; ".join(cmds[5:]) if len(cmds) > 5 else "")
+        out = self.root_shell(script, check=True, timeout=10)
+        return out or f"Root UID {u} redirected to port {p}"
+
+    def clear_root_uid_redirect(self) -> str:
+        """Atomically removes all `ADBPRO_CAP` / `ADBPRO_QUIC` / `ADBPRO_V6` iptables rules."""
+        if not self.has_root():
+            return "No root"
+        cleanup = (
+            "for r in $(iptables -t nat -S OUTPUT 2>/dev/null | grep ADBPRO_CAP | sed 's/^-A //'); do "
+            "iptables -t nat -D $r 2>/dev/null; done; "
+            "iptables -t nat -S OUTPUT 2>/dev/null | grep ADBPRO_CAP | while read -r line; do "
+            "iptables -t nat $(echo \"$line\" | sed 's/^-A /-D /') 2>/dev/null; done; "
+            "iptables -t nat -F ADBPRO_CAP 2>/dev/null; iptables -t nat -X ADBPRO_CAP 2>/dev/null; "
+            "iptables -S OUTPUT 2>/dev/null | grep ADBPRO_QUIC | while read -r line; do "
+            "iptables $(echo \"$line\" | sed 's/^-A /-D /') 2>/dev/null; done; "
+            "iptables -F ADBPRO_QUIC 2>/dev/null; iptables -X ADBPRO_QUIC 2>/dev/null; "
+            "ip6tables -S OUTPUT 2>/dev/null | grep ADBPRO_V6 | while read -r line; do "
+            "ip6tables $(echo \"$line\" | sed 's/^-A /-D /') 2>/dev/null; done; "
+            "ip6tables -F ADBPRO_V6 2>/dev/null; ip6tables -X ADBPRO_V6 2>/dev/null; "
+            "true"
+        )
+        self.root_shell(cleanup, check=False, timeout=10)
+        return "Root iptables redirect cleared"
+
+    def check_dev_ca_installed(self, android_filename: str) -> dict:
+        fn = (android_filename or "").strip()
+        if not fn:
+            return {"system_installed": False, "user_installed": False}
+        qfn = shlex.quote(fn)
+        out = self.shell(
+            f"( [ -f /system/etc/security/cacerts/{qfn} ] || [ -f /apex/com.android.conscrypt/cacerts/{qfn} ] ) "
+            f"&& echo SYS_YES || echo SYS_NO; "
+            f"[ -f /data/misc/user/0/cacerts-added/{qfn} ] && echo USR_YES || echo USR_NO",
+            check=False,
+            timeout=6,
+        )
+        return {
+            "system_installed": "SYS_YES" in (out or ""),
+            "user_installed": "USR_YES" in (out or ""),
+        }
+
+    def install_dev_ca_cert(self, local_cert_path: str, android_filename: str, as_system_root: bool = False) -> dict:
+        """
+        Installs the local Dev CA certificate on the device.
+        - Root mode: Instant zero-reboot bind-mount overlay into Android System Trust Store.
+        - Non-Root mode: Pushes cert to /sdcard/Download/ADBControlPro_CA.crt and opens Security Settings.
+        """
+        if not os.path.exists(local_cert_path):
+            raise ADBError(f"CA সার্টিফিকেট পাওয়া যায়নি: {local_cert_path}")
+        fn = os.path.basename(android_filename or "adbpro_ca.0")
+
+        if as_system_root:
+            stage_cert = f"/data/local/tmp/{fn}"
+            self.push(local_cert_path, stage_cert)
+            q_fn = shlex.quote(fn)
+            q_stage = shlex.quote(stage_cert)
+            script = (
+                "if [ -d /apex/com.android.conscrypt/cacerts ]; then "
+                "  TARGET=/apex/com.android.conscrypt/cacerts; "
+                "else "
+                "  TARGET=/system/etc/security/cacerts; "
+                "fi; "
+                "OVERLAY=/data/local/tmp/__adbpro_cacerts; "
+                "if ! mount | grep -q \" $TARGET \"; then "
+                "  rm -rf \"$OVERLAY\"; mkdir -p \"$OVERLAY\"; "
+                "  mount -t tmpfs tmpfs \"$OVERLAY\" 2>/dev/null || true; "
+                "  cp -a \"$TARGET\"/. \"$OVERLAY\"/; "
+                f"  cp -f {q_stage} \"$OVERLAY\"/{q_fn}; "
+                f"  chmod 644 \"$OVERLAY\"/{q_fn}; chown root:root \"$OVERLAY\"/{q_fn} 2>/dev/null || true; "
+                "  chcon -R u:object_r:system_file:s0 \"$OVERLAY\" 2>/dev/null || true; "
+                "  mount --bind \"$OVERLAY\" \"$TARGET\"; "
+                "else "
+                f"  cp -f {q_stage} \"$TARGET\"/{q_fn}; "
+                f"  chmod 644 \"$TARGET\"/{q_fn}; chown root:root \"$TARGET\"/{q_fn} 2>/dev/null || true; "
+                f"  chcon u:object_r:system_file:s0 \"$TARGET\"/{q_fn} 2>/dev/null || true; "
+                "fi; "
+                f"rm -f {q_stage}; "
+                f"[ -f \"$TARGET\"/{q_fn} ] && echo \"CA_SYS_OK:$TARGET\""
+            )
+            out = self.root_shell(script, check=True, timeout=15)
+            if "CA_SYS_OK:" not in (out or ""):
+                raise ADBError(f"System CA মাউন্ট সফল হয়নি: {out}")
+            return {
+                "installed": True,
+                "mode": "system_root",
+                "detail": out.strip(),
+                "message": (
+                    f"👑 System CA সার্টিফিকেট ({fn}) ইনস্টল হয়েছে (রিবুট ছাড়াই অ্যাক্টিভ!) — "
+                    f"টার্গেট অ্যাপটি রিস্টার্ট করলেই HTTPS ডিক্রিপ্ট হবে।"
+                ),
+            }
+
+        # Non-Root User CA flow
+        remote_dst = "/sdcard/Download/ADBControlPro_CA.crt"
+        self.push(local_cert_path, remote_dst)
+        self.shell("am start -a android.settings.SECURITY_SETTINGS", check=False, timeout=8)
+        return {
+            "installed": True,
+            "mode": "user_push",
+            "remote_path": remote_dst,
+            "message": (
+                f"📱 CA সার্টিফিকেট ফোনে পাঠানো হয়েছে ({remote_dst}) এবং Security Settings ওপেন হয়েছে — "
+                f"'Install a certificate → CA certificate' থেকে ফাইলটি সিলেক্ট করুন।"
+            ),
+        }
+
+    def remove_system_dev_ca(self, android_filename: str = "") -> str:
+        """Cleanly unmounts the temporary Root System CA bind-mount overlay."""
+        if not self.has_root():
+            raise ADBError("System CA রিমুভ করতে Root অ্যাক্সেস প্রয়োজন।")
+        script = (
+            "umount /system/etc/security/cacerts 2>/dev/null || true; "
+            "umount /apex/com.android.conscrypt/cacerts 2>/dev/null || true; "
+            "umount /data/local/tmp/__adbpro_cacerts 2>/dev/null || true; "
+            "rm -rf /data/local/tmp/__adbpro_cacerts 2>/dev/null || true; "
+            "echo CA_REMOVED_OK"
+        )
+        self.root_shell(script, check=False, timeout=10)
+        return "System Dev CA overlay unmounted & removed"
 
 
 class ADBTerminalTool:
@@ -1972,9 +2959,10 @@ class ADBTerminalTool:
         self.show_output("Wait for device", self.adb.wait())
 
     def restart_adb(self):
+        adb_bin = ADB.BINARY or "adb"
         try:
             out1 = subprocess.run(
-                ["adb", "kill-server"],
+                [adb_bin, "kill-server"],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -1982,7 +2970,7 @@ class ADBTerminalTool:
                 check=False,
             )
             out2 = subprocess.run(
-                ["adb", "start-server"],
+                [adb_bin, "start-server"],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

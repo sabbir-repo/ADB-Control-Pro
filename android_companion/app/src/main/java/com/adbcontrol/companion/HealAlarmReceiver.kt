@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 
@@ -28,9 +29,18 @@ class HealAlarmReceiver : BroadcastReceiver() {
             )
             val triggerAt = SystemClock.elapsedRealtime() + delayMs
             try {
-                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+                if (canExact) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                } else {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                }
             } catch (_: Exception) {
-                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                try {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                } catch (_: Exception) {
+                    am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                }
             }
         }
 
@@ -51,16 +61,21 @@ class HealAlarmReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         if (!SelfHealEngine.isMasterEnabled(context)) return
-        // Only heal/revive if WatchdogService was killed by the OS.
-        // While WatchdogService is running, its ON/OFF signal listener handles Wireless Debugging cleanly.
-        if (!WatchdogService.isRunning) {
-            SelfHealEngine.heal(context, "AlarmRevive")
+        val pending = goAsync()
+        Thread {
             try {
-                ContextCompat.startForegroundService(context, Intent(context, WatchdogService::class.java))
-            } catch (e: Exception) {
-                SelfHealEngine.appendLog(context, "Service revive deferred: ${e.message}")
+                if (!WatchdogService.isRunning) {
+                    SelfHealEngine.heal(context, "AlarmRevive")
+                    try {
+                        ContextCompat.startForegroundService(context, Intent(context, WatchdogService::class.java))
+                    } catch (e: Exception) {
+                        SelfHealEngine.appendLog(context, "Service revive deferred: ${e.message}")
+                    }
+                }
+                scheduleNext(context, 60_000L)
+            } finally {
+                pending.finish()
             }
-        }
-        scheduleNext(context, 60_000L)
+        }.start()
     }
 }

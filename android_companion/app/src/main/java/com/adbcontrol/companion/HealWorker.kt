@@ -34,6 +34,13 @@ class HealWorker(
                 )
             } catch (_: Exception) {
             }
+        } else if (
+            SelfHealEngine.isRoot5555Enabled(applicationContext) &&
+            SelfHealEngine.isWifiConnected(applicationContext) &&
+            !SelfHealEngine.isTcp5555Listening(250) &&
+            SelfHealEngine.hasRootAccess()
+        ) {
+            SelfHealEngine.heal(applicationContext, "WorkManager5555")
         }
         return Result.success()
     }

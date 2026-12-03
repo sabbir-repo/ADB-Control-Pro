@@ -67,6 +67,70 @@ def scan_subnet_port(port: int = 5555, timeout: float = 0.9) -> List[str]:
     return found
 
 
+def _extract_ipv4_from_mdns(info) -> Optional[str]:
+    """Extracts a clean IPv4 address from a Zeroconf ServiceInfo (never returns IPv6 link-local)."""
+    if not info:
+        return None
+    try:
+        from zeroconf import IPVersion
+
+        v4 = info.parsed_addresses(IPVersion.V4Only)
+        if v4:
+            return v4[0]
+    except Exception:
+        pass
+    try:
+        for addr in info.parsed_addresses():
+            if addr and ":" not in addr:
+                return addr
+    except Exception:
+        pass
+    try:
+        for raw in getattr(info, "addresses", []) or []:
+            if len(raw) == 4:
+                return socket.inet_ntoa(raw)
+    except Exception:
+        pass
+    return None
+
+
+def discover_mdns_targets(timeout: float = 3.5) -> List[str]:
+    """Performs a fresh active mDNS query for Android 11+ Wireless Debugging (`_adb-tls-connect._tcp.local.`)."""
+    found: List[str] = []
+    seen: Set[str] = set()
+    lock = threading.Lock()
+    try:
+        from zeroconf import ServiceBrowser, ServiceStateChange, Zeroconf
+
+        zc = Zeroconf()
+        try:
+            def _on_svc(zeroconf, service_type, name, state_change):
+                if state_change not in (ServiceStateChange.Added, ServiceStateChange.Updated):
+                    return
+                try:
+                    info = zeroconf.get_service_info(service_type, name, timeout=2500)
+                    ip = _extract_ipv4_from_mdns(info)
+                    if ip and info and info.port:
+                        tgt = f"{ip}:{info.port}"
+                        with lock:
+                            if tgt not in seen:
+                                seen.add(tgt)
+                                found.append(tgt)
+                except Exception:
+                    pass
+
+            ServiceBrowser(zc, "_adb-tls-connect._tcp.local.", handlers=[_on_svc])
+            time.sleep(max(1.0, float(timeout)))
+        finally:
+            try:
+                zc.close()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return found
+
+
 def tcp_port_reachable(target: str, timeout: float = 1.8) -> bool:
     """Quick TCP reachability check before running slow ADB TLS handshake on weak Wi-Fi."""
     if not target or ":" not in target:
@@ -109,6 +173,7 @@ class AutoReconnectWatchdog:
         self._udp_sock: Optional[socket.socket] = None
         self._zc = None
         self._mdns_by_ip: Dict[str, str] = {}
+        self._last_mdns_refresh_ts: float = 0.0
         self._last_attempt_ts: Dict[str, float] = {}
         self._manual_disconnected_ips: Set[str] = set()
         self._lock = threading.Lock()
@@ -286,10 +351,18 @@ class AutoReconnectWatchdog:
                     self.remember_device("", wifi_ip=phone_ip, model=model)
                     online = self._online_serials()
                     if not self._is_ip_online(phone_ip, online) and self._can_attempt_ip(phone_ip, cooldown_sec=10.0):
-                        # Prefer latest mDNS target for this IP if available, else port 5555
+                        src = f"UDP Beacon ({model})" if model else "UDP Beacon"
+                        # If Companion v2.0 reports Root Fixed :5555 is listening, connect to :5555 immediately!
+                        if payload.get("tcp_5555") and self._try_connect_target(f"{phone_ip}:5555", source=f"{src} :5555"):
+                            continue
+                        # Otherwise actively refresh mDNS so newly randomized Android 11+ Wireless Debugging ports are caught!
+                        for tgt in discover_mdns_targets(timeout=2.5):
+                            t_ip = tgt.split(":", 1)[0]
+                            with self._lock:
+                                self._mdns_by_ip[t_ip] = tgt
+                            self.remember_device(tgt, wifi_ip=t_ip)
                         with self._lock:
                             mdns_target = self._mdns_by_ip.get(phone_ip)
-                        src = f"UDP Beacon ({model})" if model else "UDP Beacon"
                         if mdns_target and self._try_connect_target(mdns_target, source=src):
                             continue
                         self._try_connect_target(f"{phone_ip}:5555", source=src)
@@ -321,9 +394,9 @@ class AutoReconnectWatchdog:
                     return
                 try:
                     info = zeroconf.get_service_info(service_type, name, timeout=5000)
-                    if not info or not info.parsed_addresses():
+                    ip = _extract_ipv4_from_mdns(info)
+                    if not ip or not info or not info.port:
                         return
-                    ip = info.parsed_addresses()[0]
                     target = f"{ip}:{info.port}"
                     with self._lock:
                         prev_target = self._mdns_by_ip.get(ip)
@@ -462,6 +535,21 @@ class AutoReconnectWatchdog:
                     manual_off = set(self._manual_disconnected_ips)
 
                 all_known_ips = set(known_devices.keys()) | set(mdns_map.keys())
+                has_offline_known = any(
+                    (ip not in manual_off) and (not self._is_ip_online(ip, online)) for ip in all_known_ips
+                )
+                # Actively re-query mDNS periodically whenever a known phone is offline (avoids Zeroconf backoff!)
+                now_m = time.monotonic()
+                if (has_offline_known or not online) and (now_m - self._last_mdns_refresh_ts) >= 25.0:
+                    self._last_mdns_refresh_ts = now_m
+                    fresh_mdns = discover_mdns_targets(timeout=2.5)
+                    for tgt in fresh_mdns:
+                        t_ip = tgt.split(":", 1)[0]
+                        with self._lock:
+                            self._mdns_by_ip[t_ip] = tgt
+                        mdns_map[t_ip] = tgt
+                        all_known_ips.add(t_ip)
+                        self.remember_device(tgt, wifi_ip=t_ip)
                 for ip in all_known_ips:
                     if self._stop_event.is_set():
                         break

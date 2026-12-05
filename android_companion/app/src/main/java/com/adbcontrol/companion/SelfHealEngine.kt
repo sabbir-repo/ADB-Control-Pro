@@ -103,17 +103,28 @@ object SelfHealEngine {
         }
     }
 
+    private fun resolveSuBinary(): String {
+        val candidates = arrayOf("/system/bin/su", "/sbin/su", "/system/xbin/su", "/debug_ramdisk/su")
+        for (p in candidates) {
+            try {
+                if (java.io.File(p).exists()) return p
+            } catch (_: Exception) {
+            }
+        }
+        return "su"
+    }
+
     /** Runs a short root shell command via `su -c` with strict timeout (off main thread). */
-    fun runSuCommand(cmd: String, timeoutSec: Long = 5L): Pair<Boolean, String> {
+    fun runSuCommand(cmd: String, timeoutSec: Long = 15L): Pair<Boolean, String> {
         var proc: Process? = null
         return try {
-            proc = ProcessBuilder("su", "-c", cmd)
+            proc = ProcessBuilder(resolveSuBinary(), "-c", cmd)
                 .redirectErrorStream(true)
                 .start()
             val done = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
             if (!done) {
                 proc.destroyForcibly()
-                return Pair(false, "su timeout")
+                return Pair(false, "su timeout (${timeoutSec}s)")
             }
             val output = BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText().trim() }
             Pair(proc.exitValue() == 0, output)
@@ -127,12 +138,12 @@ object SelfHealEngine {
         }
     }
 
-    /** Checks whether `su` root access is granted (caches positive result for speed). */
-    fun hasRootAccess(forceRefresh: Boolean = false): Boolean {
+    /** Checks whether `su` root access is granted (waits 15s for Magisk Grant dialog on first/forced check). */
+    fun hasRootAccess(forceRefresh: Boolean = false, timeoutSec: Long = 15L): Boolean {
         if (!forceRefresh) {
             cachedRootState?.let { return it }
         }
-        val (ok, out) = runSuCommand("id", timeoutSec = 3L)
+        val (ok, out) = runSuCommand("id", timeoutSec = timeoutSec)
         val rooted = ok && out.contains("uid=0")
         cachedRootState = rooted
         return rooted
@@ -144,8 +155,14 @@ object SelfHealEngine {
      * and pins `adbd` permanently to fixed TCP port 5555.
      */
     fun applyRootFullSetup(context: Context): Pair<Boolean, String> {
-        if (!hasRootAccess(forceRefresh = true)) {
-            return Pair(false, "Root (su) not granted — grant Superuser in Magisk first")
+        val (idOk, idOut) = runSuCommand("id", timeoutSec = 15L)
+        val rooted = idOk && idOut.contains("uid=0")
+        cachedRootState = rooted
+        if (!rooted) {
+            val reason = if (idOut.isNotBlank()) " ($idOut)" else ""
+            val msg = "Root (su) not granted$reason — check Magisk Superuser"
+            appendLog(context, msg)
+            return Pair(false, msg)
         }
         val pkg = context.packageName
         val script = listOf(

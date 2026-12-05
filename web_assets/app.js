@@ -2418,8 +2418,12 @@ function toggleLivePerf() {
 }
 
 async function multiDeviceScrcpy() { await callApi("multi_device_scrcpy", [], "Multi-Device scrcpy"); }
-async function scrcpyRecord() { await callApi("scrcpy_record_dialog", [], "scrcpy Record"); }
+function _getRecAudioSrc() { return document.getElementById("rec-audio-src")?.value || "auto"; }
+async function scrcpyRecord() { await callApi("scrcpy_record_dialog", [_getRecAudioSrc()], "scrcpy Record"); }
+async function scrcpyRecordLong() { await callApi("scrcpy_record_long", [false, _getRecAudioSrc()], "Long Screen Rec (MKV)"); }
+async function scrcpyRecordPhoneAudio() { await callApi("scrcpy_record_phone_audio", [true, _getRecAudioSrc()], "Record Phone Audio"); }
 async function scrcpyRecordMic() { await callApi("scrcpy_record_mic", [], "Record Phone Mic"); }
+async function openRecordingsFolder() { await callApi("open_recordings_folder", [], "Open Recordings"); }
 async function scrcpySessions() { await callApi("scrcpy_sessions", [], "scrcpy Sessions"); }
 async function checkScrcpy() { await callApi("check_scrcpy", [], "Check scrcpy"); }
 

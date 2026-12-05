@@ -82,10 +82,12 @@ class ADB:
         except subprocess.TimeoutExpired as e:
             raise ADBError(f"Command timeout: {' '.join(cmd)}") from e
 
-        out = (proc.stdout or proc.stderr or "").strip()
+        stdout_s = (proc.stdout or "").strip()
+        stderr_s = (proc.stderr or "").strip()
         if check and proc.returncode != 0:
-            raise ADBError(out or f"ADB command failed: {' '.join(cmd)}")
-        return out
+            combined = "\n".join(p for p in (stdout_s, stderr_s) if p)
+            raise ADBError(combined or f"ADB command failed: {' '.join(cmd)}")
+        return stdout_s or stderr_s
 
     def shell(self, cmd: str, check: bool = True, timeout: Optional[int] = None) -> str:
         return self.run(["shell", cmd], check=check, timeout=timeout)
@@ -111,10 +113,12 @@ class ADB:
         except subprocess.TimeoutExpired as e:
             raise ADBError(f"Command timeout: {' '.join(cmd)}") from e
 
-        out = (proc.stdout or proc.stderr or "").strip()
+        stdout_s = (proc.stdout or "").strip()
+        stderr_s = (proc.stderr or "").strip()
         if check and proc.returncode != 0:
-            raise ADBError(out or f"ADB command failed: {' '.join(cmd)}")
-        return out
+            combined = "\n".join(p for p in (stdout_s, stderr_s) if p)
+            raise ADBError(combined or f"ADB command failed: {' '.join(cmd)}")
+        return stdout_s or stderr_s
 
     @staticmethod
     def list_devices() -> List[dict]:

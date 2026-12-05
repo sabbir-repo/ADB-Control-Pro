@@ -468,18 +468,40 @@
           <div class="split-2">
             <!-- Left: Screenshots & Screen Recording -->
             <div class="card">
-              <div class="card-title">3. 📸 Screenshots, Video &amp; Mic Recording</div>
+              <div class="card-title">
+                <span>3. 📸 Screenshots, Long Video &amp; Audio Recording</span>
+                <button class="btn btn-sm" onclick="openRecordingsFolder()" title="সেভ করা রেকর্ডিং ফোল্ডার ওপেন করুন">📂 Recordings</button>
+              </div>
               <div class="row">
                 <button class="btn btn-accent" onclick="takeScreenshot()">📸 Screenshot</button>
                 <button class="btn" onclick="burstScreenshots()">🎞️ Burst (3x)</button>
                 <button class="btn btn-blue" onclick="scrcpyRecord()">🔴 Record Screen</button>
-                <button class="btn btn-accent" onclick="scrcpyRecordMic()">🎙️ Record Mic</button>
+                <button class="btn btn-accent" onclick="scrcpyRecordLong()" title="আনলিমিটেড ক্র্যাশ-প্রুফ MKV + ফোনের ইন্টারনাল সাউন্ড">🎬 Long Rec (MKV)</button>
               </div>
-              <div class="row" style="margin-top:10px;">
+              <div class="row" style="margin-top:8px;">
+                <span class="muted" style="font-size:11.5px;">Audio:</span>
+                <select id="rec-audio-src" class="grow" title="রেকর্ডিংয়ের অডিও সোর্স বেছে নিন">
+                  <option value="auto" selected>🔊 Auto (Android 13+ Playback+Speaker / 11-12 Output)</option>
+                  <option value="playback_dup">🔊 Playback + Phone Speaker (Android 13+)</option>
+                  <option value="output">🔇 Output Only (Mute Phone, Android 11+)</option>
+                  <option value="voice-call">📞 Voice Call Audio (Android 11+)</option>
+                  <option value="mic">🎙️ Microphone</option>
+                  <option value="none">🔕 No Audio</option>
+                </select>
+              </div>
+              <div class="row" style="margin-top:8px;">
+                <button class="btn btn-blue" onclick="scrcpyRecordPhoneAudio()" title="ভিডিও ও মাইক ছাড়া শুধু ফোনের ইন্টারনাল সাউন্ড (.opus)">🔊 Record Phone Audio</button>
+                <button class="btn" onclick="scrcpyRecordMic()" title="ফোনের মাইক্রোফোন রেকর্ড (.opus)">🎙️ Record Mic</button>
+                <button class="btn btn-danger btn-sm" style="margin-left:auto;" onclick="stopScrcpy()" title="সব রেকর্ডিং ও মিরর নিরাপদে (Graceful Stop) বন্ধ করে ফাইল সেভ করুন">⏹️ Safe Stop</button>
+              </div>
+              <div class="row" style="margin-top:9px;">
                 <span class="muted">ADB Rec (sec):</span>
                 <input id="rec-sec" type="number" value="10" style="width:72px;" />
-                <button class="btn btn-blue" onclick="recordScreen()">🎥 ADB Record</button>
-                <button class="btn" style="margin-left:auto;" onclick="checkScrcpy()">✔️ Check scrcpy</button>
+                <button class="btn btn-sm" onclick="recordScreen()">🎥 ADB Record</button>
+                <button class="btn btn-sm" style="margin-left:auto;" onclick="checkScrcpy()">✔️ Check scrcpy</button>
+              </div>
+              <div class="muted" style="margin-top:6px; font-size:11.2px;">
+                💡 <strong>Long Rec (MKV)</strong> ও <strong>Phone Audio (.opus)</strong> আনলিমিটেড ও ক্র্যাশ-প্রুফ — <strong>⏹️ Safe Stop</strong> চাপলেই <code>recordings/</code> ফোল্ডারে নিরাপদে সেভ হবে।
               </div>
             </div>
 

@@ -4,6 +4,7 @@ import re
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import web_ui
 
@@ -88,6 +89,38 @@ class TestWebAndRepoContracts(unittest.TestCase):
             clean = re.sub(r"/\*.*?\*/", "", clean, flags=re.S)
             self.assertEqual(clean.count("{"), clean.count("}"), f"Unbalanced braces in {kf.name}")
             self.assertEqual(clean.count("("), clean.count(")"), f"Unbalanced parens in {kf.name}")
+
+    def test_long_mkv_and_phone_audio_recorders_and_graceful_stop(self):
+        api = web_ui.ADBWebAPI()
+        fake_adb = MagicMock()
+        fake_adb.serial = "TEST_DEV"
+        fake_adb.shell.return_value = "34"
+
+        captured_calls = []
+
+        def fake_spawn(args, title, **kwargs):
+            captured_calls.append((args, title))
+            return {"ok": True, "data": " ".join(args), "message": title}
+
+        with patch.object(api, "_pinned_adb", return_value=fake_adb), patch.object(
+            api, "_spawn_scrcpy", side_effect=fake_spawn
+        ):
+            r_long = api.scrcpy_record_long(silent_pc=True)
+            r_aud = api.scrcpy_record_phone_audio(silent_pc=True)
+
+        self.assertTrue(r_long["ok"])
+        self.assertTrue(r_aud["ok"])
+        long_args = captured_calls[0][0]
+        aud_args = captured_calls[1][0]
+        # On SDK 34 (Android 14), Auto mode picks playback + audio-dup + AAC for MKV
+        self.assertIn("--audio-source=playback", long_args)
+        self.assertIn("--audio-dup", long_args)
+        self.assertIn("--audio-codec=aac", long_args)
+        self.assertTrue(any(a.endswith(".mkv") for a in long_args))
+        self.assertIn("--no-video", aud_args)
+        self.assertIn("--audio-source=playback", aud_args)
+        self.assertIn("--no-audio-playback", aud_args)
+        self.assertTrue(any(a.endswith(".opus") for a in aud_args))
 
 
 if __name__ == "__main__":

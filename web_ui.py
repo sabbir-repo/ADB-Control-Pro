@@ -15,6 +15,7 @@ import queue
 import re
 import secrets
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -184,6 +185,8 @@ class ADBWebAPI:
         self._silent_sessions: Dict[str, dict] = {}
         self._touch_lock_lock = threading.Lock()
         self._touch_lock_sessions: Dict[str, dict] = {}
+        self._scrcpy_lock = threading.Lock()
+        self._scrcpy_procs: List[subprocess.Popen] = []
         self._install_lock = threading.Lock()
         self._install_cancel: Optional[threading.Event] = None
         self._install_state: Dict[str, Any] = {
@@ -1943,13 +1946,20 @@ class ADBWebAPI:
                 raise
 
         args = [self._get_live_scrcpy_bin(), "-s", serial] + final_args
+        spawn_cwd = None
+        if any(a == "--record" or a.startswith("--record=") for a in final_args):
+            save_root = self._save_root()
+            os.makedirs(os.path.join(save_root, "recordings"), exist_ok=True)
+            spawn_cwd = save_root
+        cflags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
         try:
             proc = subprocess.Popen(
                 args,
+                cwd=spawn_cwd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 env=build_scrcpy_env(ADB.BINARY),
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                creationflags=cflags,
             )
         except Exception:
             if total_silent:
@@ -1957,6 +1967,10 @@ class ADBWebAPI:
             if lock_touch:
                 self._release_touch_lock(serial)
             raise
+
+        with self._scrcpy_lock:
+            self._scrcpy_procs = [p for p in self._scrcpy_procs if p.poll() is None]
+            self._scrcpy_procs.append(proc)
 
         if total_silent or lock_touch:
             def _watcher(p=proc, s=serial, do_silent=total_silent, do_lock=lock_touch):
@@ -2078,16 +2092,76 @@ class ADBWebAPI:
             return _err(e)
 
     def stop_scrcpy(self) -> dict:
+        """
+        Gracefully stops all scrcpy sessions so .mp4/.m4a/.mkv/.opus recordings flush headers cleanly:
+          1. Sends WM_CLOSE (`taskkill /IM scrcpy.exe` without /F) to windowed sessions
+          2. Sends CTRL_BREAK_EVENT / SIGINT to tracked headless (--no-video/--no-window) sessions
+          3. Waits up to 3.0s for clean file finalization, then force-kills only if still stuck
+        """
         try:
+            with self._scrcpy_lock:
+                tracked = [p for p in self._scrcpy_procs if p.poll() is None]
+
             if os.name == "nt":
+                # Stage 1: Gentle WM_CLOSE for windowed sessions (flushes MP4 moov atom cleanly)
                 subprocess.run(
-                    ["taskkill", "/IM", "scrcpy.exe", "/F"],
+                    ["taskkill", "/IM", "scrcpy.exe"],
                     capture_output=True,
                     creationflags=subprocess.CREATE_NO_WINDOW,
                 )
+                # Stage 2: Gentle CTRL_BREAK_EVENT for headless audio/background sessions
+                for p in tracked:
+                    if p.poll() is None:
+                        try:
+                            p.send_signal(signal.CTRL_BREAK_EVENT)
+                        except Exception:
+                            pass
+                # Wait up to 3 seconds for graceful exit & disk flush
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    if all(p.poll() is not None for p in tracked):
+                        out_chk = subprocess.run(
+                            ["tasklist", "/FI", "IMAGENAME eq scrcpy.exe", "/NH"],
+                            capture_output=True,
+                            text=True,
+                            creationflags=subprocess.CREATE_NO_WINDOW,
+                        )
+                        if "scrcpy.exe" not in (out_chk.stdout or "").lower():
+                            break
+                    time.sleep(0.15)
+                # Stage 3: Force-kill ONLY any process still stuck after graceful flush window
+                still_running = any(p.poll() is None for p in tracked)
+                if not still_running:
+                    chk2 = subprocess.run(
+                        ["tasklist", "/FI", "IMAGENAME eq scrcpy.exe", "/NH"],
+                        capture_output=True,
+                        text=True,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                    still_running = "scrcpy.exe" in (chk2.stdout or "").lower()
+                if still_running:
+                    subprocess.run(
+                        ["taskkill", "/IM", "scrcpy.exe", "/F"],
+                        capture_output=True,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
             else:
-                subprocess.run(["pkill", "-f", "scrcpy"], capture_output=True)
-            return _ok("OK", "সব scrcpy সেশন বন্ধ করা হয়েছে।")
+                for p in tracked:
+                    if p.poll() is None:
+                        try:
+                            p.send_signal(signal.SIGINT)
+                        except Exception:
+                            pass
+                subprocess.run(["pkill", "-INT", "-f", "scrcpy"], capture_output=True)
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline and any(p.poll() is None for p in tracked):
+                    time.sleep(0.15)
+                if any(p.poll() is None for p in tracked):
+                    subprocess.run(["pkill", "-KILL", "-f", "scrcpy"], capture_output=True)
+
+            with self._scrcpy_lock:
+                self._scrcpy_procs = [p for p in self._scrcpy_procs if p.poll() is None]
+            return _ok("OK", "✅ সব scrcpy সেশন নিরাপদে (Graceful Stop) বন্ধ হয়ে রেকর্ডিং সেভ হয়েছে।")
         except Exception as e:
             return _err(e)
 
@@ -2833,14 +2907,41 @@ class ADBWebAPI:
         except Exception as e:
             return _err(e)
 
-    def scrcpy_record_dialog(self) -> dict:
+    @staticmethod
+    def _build_record_audio_args(
+        sdk: int,
+        audio_source: str = "auto",
+        silent_pc: bool = False,
+        use_aac: bool = True,
+    ) -> List[str]:
+        src = (audio_source or "auto").strip().lower()
+        if src == "none" or (0 < sdk < 30):
+            return ["--no-audio"]
+        if src == "auto":
+            args = ["--audio-source=playback", "--audio-dup"] if sdk >= 33 else ["--audio-source=output"]
+        elif src == "playback_dup":
+            args = ["--audio-source=playback", "--audio-dup"]
+        elif src in ("output", "playback", "mic", "mic-camcorder", "voice-call"):
+            args = [f"--audio-source={src}"]
+        else:
+            args = ["--audio-source=output"]
+        if use_aac:
+            args.append("--audio-codec=aac")
+        if silent_pc:
+            args.append("--no-audio-playback")
+        return args
+
+    def scrcpy_record_dialog(self, audio_source: str = "auto") -> dict:
         try:
-            self._require_device()
+            pinned = self._pinned_adb()
+            sdk_s = pinned.shell("getprop ro.build.version.sdk", check=False, timeout=5).strip()
+            sdk = int(sdk_s) if sdk_s.isdigit() else 0
             rec_dir = os.path.join(self._save_root(), "recordings")
             os.makedirs(rec_dir, exist_ok=True)
             fname = f"scrcpy_{time.strftime('%Y%m%d_%H%M%S')}.mp4"
             lp = os.path.join(rec_dir, fname)
-            return self._spawn_scrcpy(["--record", lp], f"scrcpy Recording ({fname})")
+            args = ["--record", lp] + self._build_record_audio_args(sdk, audio_source, silent_pc=False, use_aac=True)
+            return self._spawn_scrcpy(args, f"scrcpy Recording ({fname})")
         except Exception as e:
             return _err(e)
 
@@ -2856,6 +2957,62 @@ class ADBWebAPI:
             fname = f"mic_{time.strftime('%Y%m%d_%H%M%S')}.opus"
             lp = os.path.join(rec_dir, fname)
             return self._spawn_scrcpy(["--audio-source=mic", "--no-video", "--record", lp], f"Mic Recording ({fname})")
+        except Exception as e:
+            return _err(e)
+
+    def scrcpy_record_phone_audio(self, silent_pc: bool = True, audio_source: str = "auto") -> dict:
+        """Records ONLY the phone's internal audio (no video) to crash-proof .opus (Android 11+)."""
+        try:
+            pinned = self._pinned_adb()
+            sdk_s = pinned.shell("getprop ro.build.version.sdk", check=False, timeout=5).strip()
+            sdk = int(sdk_s) if sdk_s.isdigit() else 0
+            if 0 < sdk < 30:
+                raise ADBError("ফোনের ইন্টারনাল অডিও রেকর্ডিংয়ের জন্য Android 11 (API 30)+ প্রয়োজন।")
+            rec_dir = os.path.join(self._save_root(), "recordings")
+            os.makedirs(rec_dir, exist_ok=True)
+            fname = f"phone_audio_{time.strftime('%Y%m%d_%H%M%S')}.opus"
+            lp = os.path.join(rec_dir, fname)
+            src_eff = "auto" if (audio_source or "auto").strip().lower() == "none" else audio_source
+            args = ["--no-video", "--record", lp] + self._build_record_audio_args(
+                sdk, src_eff, silent_pc=silent_pc, use_aac=False
+            )
+            return self._spawn_scrcpy(args, f"🔊 Phone Audio ({fname})")
+        except Exception as e:
+            return _err(e)
+
+    def scrcpy_record_long(self, silent_pc: bool = False, audio_source: str = "auto") -> dict:
+        """
+        Unlimited crash-proof long screen recording (.mkv) with compact 720p/30fps/2M bitrate,
+        AAC audio (Windows Media Player + VLC compatible), and smart Android 13+ playback+dup capture.
+        """
+        try:
+            pinned = self._pinned_adb()
+            sdk_s = pinned.shell("getprop ro.build.version.sdk", check=False, timeout=5).strip()
+            sdk = int(sdk_s) if sdk_s.isdigit() else 0
+            rec_dir = os.path.join(self._save_root(), "recordings")
+            os.makedirs(rec_dir, exist_ok=True)
+            fname = f"long_{time.strftime('%Y%m%d_%H%M%S')}.mkv"
+            lp = os.path.join(rec_dir, fname)
+            args = [
+                "--max-size=720",
+                "--video-bit-rate=2M",
+                "--max-fps=30",
+                "--record",
+                lp,
+            ] + self._build_record_audio_args(sdk, audio_source, silent_pc=silent_pc, use_aac=True)
+            return self._spawn_scrcpy(args, f"🎬 Long Screen Rec ({fname})")
+        except Exception as e:
+            return _err(e)
+
+    def open_recordings_folder(self) -> dict:
+        try:
+            rec_dir = os.path.join(self._save_root(), "recordings")
+            os.makedirs(rec_dir, exist_ok=True)
+            if os.name == "nt":
+                os.startfile(rec_dir)
+            else:
+                subprocess.Popen(["xdg-open", rec_dir])
+            return _ok(rec_dir, f"📂 Recordings ফোল্ডার ওপেন হয়েছে: {rec_dir}")
         except Exception as e:
             return _err(e)
 
@@ -3263,7 +3420,16 @@ class ADBWebAPI:
                     return _ok(None, "Cancelled")
                 apk_path = paths[0]
 
-            inst_out = pinned.install_apk(apk_path)
+            try:
+                inst_out = pinned.install_apk(apk_path)
+            except ADBError as ie:
+                err_txt = str(ie)
+                if "UPDATE_INCOMPATIBLE" in err_txt or "VERSION_DOWNGRADE" in err_txt or "signatures do not match" in err_txt:
+                    # Different debug keystore (e.g. new GitHub Actions build) → replace cleanly
+                    pinned.uninstall_app("com.adbcontrol.companion")
+                    inst_out = pinned.install_apk(apk_path)
+                else:
+                    raise
             setup_logs = self._setup_companion_for(pinned)
             pinned.launch_app("com.adbcontrol.companion")
             summary = f"Device: {pinned.serial}\nAPK: {os.path.basename(apk_path)}\n{inst_out}\n\n{setup_logs}"

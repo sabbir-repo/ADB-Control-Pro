@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (e.g. v1.1.0)"
+        description: "Release tag to publish (e.g. v1.1.1)"
         required: true
-        default: "v1.1.0"
+        default: "v1.1.1"
 
 permissions:
   contents: write
@@ -21,7 +21,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Publish Release with Native EXE Asset
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build Android Companion APK
+        working-directory: android_companion
+        run: gradle :app:assembleDebug --no-daemon
+
+      - name: Publish Release with Native EXE & Companion APK
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -29,21 +44,21 @@ jobs:
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             TAG="${{ github.event.inputs.tag }}"
           fi
+          COMP_VER=$(grep -oE 'versionName\s*=\s*"[^"]+"' android_companion/app/build.gradle.kts | head -n 1 | cut -d'"' -f2 || echo "2.0.1")
+          APK_OUT="ADBControlCompanion_v${COMP_VER}.apk"
+          cp android_companion/app/build/outputs/apk/debug/app-debug.apk "$APK_OUT"
+
+          ASSETS=("$APK_OUT")
           EXE_FILE=$(ls release/ADBControlPro_*.exe 2>/dev/null | head -n 1 || true)
+          if [ -n "$EXE_FILE" ]; then
+            ASSETS=("$EXE_FILE" "$APK_OUT")
+          fi
+
           if gh release view "$TAG" >/dev/null 2>&1; then
-            if [ -n "$EXE_FILE" ]; then
-              gh release upload "$TAG" "$EXE_FILE" --clobber
-            fi
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
-            if [ -n "$EXE_FILE" ]; then
-              gh release create "$TAG" "$EXE_FILE" \
-                --title "⚡ ADB Control Pro $TAG" \
-                --notes-file RELEASE_NOTES.md \
-                --latest
-            else
-              gh release create "$TAG" \
-                --title "⚡ ADB Control Pro $TAG" \
-                --notes-file RELEASE_NOTES.md \
-                --latest
-            fi
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "⚡ ADB Control Pro $TAG" \
+              --notes-file RELEASE_NOTES.md \
+              --latest
           fi

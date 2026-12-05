@@ -1,19 +1,21 @@
-# ⚡ ADB Control Pro `v1.1.0` — Major Feature & Reliability Release
+# ⚡ ADB Control Pro `v1.1.1` — Recording, Graceful Stop & Companion `v2.0.1` Update
 
-Modern glassmorphism desktop suite for controlling Android phones over USB & Wi-Fi via **ADB** and **scrcpy** — now with built-in tool auto-installer, App Network Request Capture, Port Manager, Phone-to-Phone Beam, Physical Touch Lock, Companion v2.0, and full Automated Test Suite.
+This release upgrades long-duration video/audio recording, adds graceful `scrcpy` file finalization, fixes ADB stderr error reporting & APK signature upgrades, and bundles both the **Windows Standalone `.exe`** and **Android Companion `v2.0.1` `.apk`** right in Release Assets!
 
-## ✨ What's New in `v1.1.0`
+## ✨ What's New in `v1.1.1`
 
-- **🕵️ App Network Request Capture (HTTP / HTTPS Inspector):** Built-in local debugging proxy (`network_inspector.py`) with RFC 5280 Dev CA, **👑 Root Per-App `iptables --uid-owner` isolation**, 1-click zero-reboot System CA mount, DevTools Pretty JSON / Headers / cURL viewer, and JSON export.
-- **🌐 ADB Port Forward & Reverse Manager:** Dynamic `Phone ↔ PC` labels, Quick Dev Presets (`:3000`, `:5173`, `:8000`, `:8080`, `:8081`), live server & IPv6-only status probe, 1-click `🧪 Test`, and `📱 Open Phone` / `💻 Open PC`.
-- **⚡ Phone-to-Phone Direct File Beam:** Transfer files/folders directly from Phone A → Phone B with live progress, cancel support, Smart Root Fallback, and optional `.apk` auto-install.
-- **🔎 Deep Global File Search & Pro File Explorer Upgrade:** Recursive search across `/sdcard`, current folder, or `/` Root; default Latest-First sort, Copy/Cut/Paste/Duplicate/Rename, built-in Text Editor, clickable breadcrumbs, Right-Click Context Menu, and contextual Selection Bar.
-- **🔒 Physical Phone Touch Lock (`👑 Root`) & Total Silent Screen-Off Mirroring:** In-memory 260-byte AArch64 `EVIOCGRAB` ELF touchscreen lock (works under `SELinux: Enforcing`, crash-safe auto-unlock) + total PC & Phone audio mute with automatic volume restore on exit.
-- **⚡ 1-Click Official ADB & scrcpy Auto-Installer + 29-Setting Persistent Hub:** Downloads official Platform Tools & scrcpy directly into `tools/` with Zip-Slip protection, self-healing global PATH fallback, and Admin-free Windows User PATH setup.
-- **📱 Android Companion `v2.0.0` (Root Fixed `:5555` + Anti-Kill):** Root auto-5555 persistence, 1-Tap Root Full Setup, `WifiLock` + `WakeLock`, Exact Alarm + `onDestroy()` revive, directed subnet UDP broadcast, and upgraded active IPv4 mDNS Watchdog.
-- **🧪 Automated Test Suite (`tests/`):** 23 unit, proxy, and full-stack contract tests passing in ~1.2s.
+- **⏹️ Graceful `scrcpy` Stop (`Safe Stop`):** 3-stage shutdown (`WM_CLOSE` → `CTRL_BREAK_EVENT` → 3s disk-flush wait → fallback force kill) so `.mp4`, `.mkv`, and `.opus` recordings finalize cleanly without corruption.
+- **🎬 Unlimited Long Screen Rec (MKV) + 🔊 Phone Audio Only (.opus):**
+  - Compact 720p / 30fps / 2M crash-proof `.mkv` with **AAC (`--audio-codec=aac`)** for full Windows Media Player & VLC compatibility.
+  - Smart **Android 13+ `--audio-source=playback --audio-dup`** (captures internal audio while keeping phone speaker active) + full Audio Source dropdown (`Auto`, `Playback+Speaker`, `Output Only`, `Voice Call`, `Microphone`, `No Audio`) and 1-click **📂 Recordings** folder launcher.
+- **📱 Android Companion `v2.0.1` (Attached as APK Asset!):**
+  - **👑 Root Fixed Port `5555` Auto-Heal** + 1-Tap Root Full Setup + 15s Magisk prompt timeout + `/system/bin/su` direct resolver.
+  - **Anti-Kill Persistence:** `WifiLock` + `WakeLock`, Exact Alarm revive, `onDestroy()` self-revive, and directed subnet UDP broadcast.
+- **🔧 Reliability Fixes:**
+  - `ADB.run()` & `ADB.run_global()` now preserve both `stdout` and `stderr` on failure (no more swallowed `INSTALL_FAILED_*` errors).
+  - `install_companion_apk()` automatically handles `INSTALL_FAILED_UPDATE_INCOMPATIBLE` / signature mismatch by cleanly replacing old debug builds.
+- **🧪 Automated Test Suite:** 24/24 unit, proxy, and full-stack contract tests passing in ~1.2s.
 
 ## 🚀 Quick Start
-1. Download **`ADBControlPro_v1.1.0.exe`** from **Assets** below.
-2. Double-click to launch (no Python required — missing `adb`/`scrcpy` can be installed in 1 click inside **⚙️ Settings**).
-3. Connect your Android phone via USB or Wi-Fi and enjoy!
+1. **Windows PC:** Download **`ADBControlPro_v1.1.1.exe`** from **Assets** below and double-click to run (no Python required).
+2. **Android Phone (Optional Auto-Reconnect):** Download **`ADBControlCompanion_v2.0.1.apk`** from **Assets** below and install on your phone.

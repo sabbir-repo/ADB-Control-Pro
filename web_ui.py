@@ -46,7 +46,7 @@ from tool_installer import (
     resolve_tool_status,
 )
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 APP_DEVELOPER = "Sabbir Ahmmed"
 APP_GITHUB = "https://github.com/sabbir-repo"
 

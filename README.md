@@ -1,8 +1,8 @@
-# ⚡ ADB Control Pro `v1.1.0`
+# ⚡ ADB Control Pro `v1.1.1`
 
-[![Version](https://img.shields.io/badge/version-1.1.0-10b981.svg?style=for-the-badge)](release/ADBControlPro_v1.1.0.exe)
+[![Version](https://img.shields.io/badge/version-1.1.1-10b981.svg?style=for-the-badge)](https://github.com/sabbir-repo/ADB-Control-Pro/releases/latest)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=for-the-badge)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg?style=for-the-badge)](release/ADBControlPro_v1.1.0.exe)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg?style=for-the-badge)](https://github.com/sabbir-repo/ADB-Control-Pro/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg?style=for-the-badge)](requirements.txt)
 
 **ADB Control Pro** is an open-source, modern glassmorphism desktop suite for controlling Android smartphones over USB and Wi-Fi using **ADB** and **scrcpy** — featuring a built-in official ADB/scrcpy auto-installer, multi-device isolation, auto-reconnect watchdog + Android Companion v2.0, Total Silent Screen-Off Mirroring with Root Physical Touch Lock, Pro File Explorer with Deep Global Search & Phone-to-Phone Beam, ADB Port Forward/Reverse Manager, App Network Request Capture (HTTP/HTTPS Inspector), Visual UI Inspector, and Root (`su`) superpowers.
@@ -13,9 +13,9 @@ Developed by **[Sabbir Ahmmed](https://github.com/sabbir-repo)**
 
 ## 📥 Download Standalone Windows EXE (No Python Required)
 
-> **[⬇️ Download `ADBControlPro_v1.1.0.exe` (Nuitka Native Build)](release/ADBControlPro_v1.1.0.exe)**
+> **[⬇️ Download `ADBControlPro_v1.1.1.exe` & Companion APK (GitHub Releases)](https://github.com/sabbir-repo/ADB-Control-Pro/releases/latest)**
 
-Just double-click `ADBControlPro_v1.1.0.exe` on Windows 10/11! Missing **ADB** or **scrcpy**? The app automatically detects them and lets you **download & install official Platform Tools and scrcpy in 1 click** right from the built-in Settings Hub (no admin privileges required).
+Just double-click `ADBControlPro_v1.1.1.exe` on Windows 10/11! Missing **ADB** or **scrcpy**? The app automatically detects them and lets you **download & install official Platform Tools and scrcpy in 1 click** right from the built-in Settings Hub (no admin privileges required).
 
 ---
 
@@ -104,7 +104,7 @@ python -m unittest discover -s tests -v
 pip install nuitka
 python build_exe.py
 ```
-The compiled standalone executable will be generated at `dist_nuitka/ADBControlPro_v1.1.0.exe`.
+The compiled standalone executable will be generated at `dist_nuitka/ADBControlPro_v1.1.1.exe`.
 
 ---
 

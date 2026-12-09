@@ -51,7 +51,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(container)
 
         container.addView(TextView(this).apply {
-            text = "⚡ ADB Control Companion v2.0.1"
+            text = "⚡ ADB Control Companion v2.1.0"
             textSize = 22f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#10B981"))

@@ -167,6 +167,8 @@ class ADBWebAPI:
         self._sim_store = DeviceSimStore(os.path.join(BASE_DIR, "device_sim_numbers.json"))
         self._macro_store = MacroStore(os.path.join(BASE_DIR, "macros.json"))
         self._window = None
+        self._closing: bool = False
+        self._shutdown_done: bool = False
 
         self._current_fingerprint: str = ""
         self._device_meta_cache: Dict[str, dict] = {}
@@ -286,6 +288,8 @@ class ADBWebAPI:
             return _err(e)
 
     def device_telemetry(self) -> dict:
+        if self._closing:
+            return _ok({"connected": False})
         try:
             serial = self._adb.serial
             if not serial:
@@ -579,6 +583,39 @@ class ADBWebAPI:
         except Exception as e:
             return _err(e)
 
+    def list_blocked_internet_apps(self) -> dict:
+        try:
+            pinned = self._pinned_adb()
+            data = pinned.list_blocked_internet_apps()
+            return _ok(data)
+        except Exception as e:
+            return _err(e)
+
+    def set_app_internet_blocked(self, pkg: str, block: bool = True) -> dict:
+        try:
+            pinned = self._pinned_adb()
+            res = pinned.set_app_internet_blocked(pkg, block=bool(block))
+            if block:
+                mode_note = (
+                    "👑 Root Firewall (Wi-Fi + Data সম্পূর্ণ ব্লক)"
+                    if res["mode"] == "root"
+                    else "📱 Non-Root NetPolicy (ব্যাকগ্রাউন্ড ডেটা ব্লক)"
+                )
+                msg = f"🚫 ইন্টারনেট ব্লক হয়েছে: {pkg} (UID {res['uid']}) — {mode_note}"
+            else:
+                msg = f"🌐 ইন্টারনেট আনব্লক হয়েছে: {pkg} (UID {res['uid']})"
+            return _ok(res, msg)
+        except Exception as e:
+            return _err(e)
+
+    def clear_all_internet_blocks(self) -> dict:
+        try:
+            pinned = self._pinned_adb()
+            res = pinned.clear_all_internet_blocks()
+            return _ok(res, "🌐 সব ব্লক করা অ্যাপের ইন্টারনেট আনব্লক করা হয়েছে।")
+        except Exception as e:
+            return _err(e)
+
     def launch_app(self, pkg: str) -> dict:
         try:
             self._require_device()
@@ -597,9 +634,24 @@ class ADBWebAPI:
 
     def clear_data(self, pkg: str) -> dict:
         try:
-            self._require_device()
-            out = self._adb.clear_data(pkg)
-            return _ok(out, f"Cleared data: {pkg}")
+            pinned = self._pinned_adb()
+            out = pinned.clear_data(pkg)
+            return _ok(out, f"🧹 Clear Data সম্পন্ন (অ্যাপ রিসেট): {pkg}")
+        except Exception as e:
+            return _err(e)
+
+    def clear_app_cache(self, pkg: str) -> dict:
+        try:
+            pinned = self._pinned_adb()
+            res = pinned.clear_app_cache(pkg)
+            mode = res.get("mode")
+            if mode == "root":
+                msg = f"🧽 Clear Cache সম্পন্ন ({pkg}) — {res['freed_human']} ফ্রি হয়েছে (👑 Root Internal + External)"
+            elif mode == "pm_cache_only":
+                msg = f"🧽 Clear Cache সম্পন্ন ({pkg}) — Android Native (লগইন/ডেটা অক্ষত)"
+            else:
+                msg = f"🧽 External Cache ক্লিয়ার হয়েছে ({pkg}) — {res['freed_human']} ফ্রি"
+            return _ok(res, msg)
         except Exception as e:
             return _err(e)
 
@@ -2034,6 +2086,196 @@ class ADBWebAPI:
         except Exception as e:
             return _err(e)
 
+    def _capture_camera_via_companion(self, pinned: ADB, cam: str) -> dict:
+        """
+        Captures a crisp JPEG camera photo on Android 8–11 (like SM-A125F) via our installed
+        `ADB Control Companion v2.1.0+` Camera2 Foreground Service.
+        """
+        pkg = "com.adbcontrol.companion"
+        pkg_path = pinned.shell(f"pm path {pkg}", check=False, timeout=8).strip()
+        if not pkg_path:
+            raise ADBError(
+                "Android 11 বা তার নিচের ফোনে ব্যাকগ্রাউন্ড ক্যামেরা ফটো তুলতে ফোনে 'ADB Control Companion v2.1.0+' ইনস্টল থাকা প্রয়োজন।\n"
+                "Connections ট্যাব থেকে 1-Click Companion APK ইনস্টল করুন।"
+            )
+
+        # Grant CAMERA permission once cleanly via ADB (standard developer grant)
+        pinned.shell(f"pm grant {pkg} android.permission.CAMERA", check=False, timeout=8)
+
+        req_id = f"snap_{int(time.time())}_{secrets.token_hex(3)}"
+        remote_dir = f"/sdcard/Android/data/{pkg}/files"
+        remote_jpg = f"{remote_dir}/{req_id}.jpg"
+        remote_done = f"{remote_dir}/{req_id}.done"
+        remote_err = f"{remote_dir}/{req_id}.err"
+
+        start_out = pinned.shell(
+            f"am start-foreground-service -n {pkg}/.CameraCaptureService "
+            f"--es facing {shlex.quote(cam)} --es req_id {shlex.quote(req_id)}",
+            check=False,
+            timeout=10,
+        )
+        if "Error:" in (start_out or "") or "not found" in (start_out or "").lower():
+            raise ADBError(
+                "ফোনে থাকা ADB Control Companion অ্যাপটি পুরোনো ভার্সন — Camera2 ফটো ফিচারের জন্য "
+                "Companion v2.1.0 APK আপডেট করে ইনস্টল করুন।"
+            )
+
+        # Poll cleanly up to 12 seconds for `.done` or `.err` marker
+        deadline = time.monotonic() + 12.0
+        state_out = ""
+        while time.monotonic() < deadline:
+            chk = pinned.shell(
+                f"if [ -f {shlex.quote(remote_done)} ]; then echo DONE; "
+                f"elif [ -f {shlex.quote(remote_err)} ]; then echo ERR; cat {shlex.quote(remote_err)}; "
+                f"else echo WAIT; fi",
+                check=False,
+                timeout=6,
+            ).strip()
+            if chk.startswith("DONE"):
+                state_out = "DONE"
+                break
+            if chk.startswith("ERR"):
+                err_detail = chk[3:].strip()
+                pinned.shell(f"rm -f {shlex.quote(remote_err)} {shlex.quote(remote_jpg)}", check=False, timeout=5)
+                raise ADBError(f"ফোন ক্যামেরা এরর ({cam}): {err_detail or 'Capture failed'}")
+            time.sleep(0.3)
+
+        if state_out != "DONE":
+            raise ADBError(
+                "ক্যামেরা ফটো টাইমআউট হয়েছে (১২ সেকেন্ড) — ফোনে Companion v2.1.0 ইনস্টল ও CAMERA পারমিশন আছে কিনা দেখুন।"
+            )
+
+        shots_dir = os.path.join(self._save_root(), "screenshots")
+        os.makedirs(shots_dir, exist_ok=True)
+        fname = f"cam_{cam}_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
+        local_jpg = os.path.join(shots_dir, fname)
+        try:
+            pinned.pull(remote_jpg, local_jpg)
+            if not os.path.exists(local_jpg) or os.path.getsize(local_jpg) < 512:
+                raise ADBError("ক্যামেরা ফটো পুল করা যায়নি।")
+            with open(local_jpg, "rb") as f:
+                b64_jpg = base64.b64encode(f.read()).decode("ascii")
+            return _ok(
+                {
+                    "facing": cam,
+                    "image_b64": b64_jpg,
+                    "mime": "image/jpeg",
+                    "filename": fname,
+                    "saved_path": local_jpg,
+                    "engine": "companion_camera2",
+                },
+                f"📸 {'Back' if cam == 'back' else 'Front'} Camera ফটো সেভ হয়েছে: screenshots/{fname} (Companion Camera2)",
+            )
+        finally:
+            pinned.shell(
+                f"rm -f {shlex.quote(remote_jpg)} {shlex.quote(remote_done)} {shlex.quote(remote_err)}",
+                check=False,
+                timeout=5,
+            )
+
+    def capture_camera_snapshot(self, facing: str = "back", size: str = "1280x720") -> dict:
+        """
+        Captures a background camera photo:
+          - Android 12+ (API 31+): Official `scrcpy --video-source=camera --no-window` (zero phone app needed).
+          - Android 8–11 (API 26–30, e.g. SM-A125F): Automatically uses `ADB Control Companion v2.1.0+` Camera2 service!
+        """
+        try:
+            cam = (facing or "back").strip().lower()
+            if cam not in ("back", "front"):
+                raise ADBError("ক্যামেরা অবশ্যই 'back' অথবা 'front' হতে হবে।")
+            pinned = self._pinned_adb()
+            sdk_s = pinned.shell("getprop ro.build.version.sdk", check=False, timeout=5).strip()
+            if sdk_s.isdigit() and int(sdk_s) < 31:
+                return self._capture_camera_via_companion(pinned, cam)
+
+            fd, tmp_mp4 = tempfile.mkstemp(prefix=f"adbpro_cam_{cam}_", suffix=".mp4")
+            os.close(fd)
+            try:
+                args = [
+                    self._get_live_scrcpy_bin(),
+                    "-s",
+                    pinned.serial,
+                    "--video-source=camera",
+                    f"--camera-facing={cam}",
+                    f"--camera-size={(size or '1280x720').strip()}",
+                    "--no-audio",
+                    "--no-window",
+                    "--time-limit=2",
+                    "--record",
+                    tmp_mp4,
+                ]
+                proc = subprocess.run(
+                    args,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=18,
+                    check=False,
+                    env=build_scrcpy_env(ADB.BINARY),
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                )
+                if not os.path.exists(tmp_mp4) or os.path.getsize(tmp_mp4) < 1024:
+                    err_detail = (proc.stderr or proc.stdout or "").strip()
+                    raise ADBError(
+                        f"ক্যামেরা স্ন্যাপশট ক্যাপচার ব্যর্থ হয়েছে ({cam}): {err_detail or 'No video frame captured'}"
+                    )
+                with open(tmp_mp4, "rb") as f:
+                    b64_mp4 = base64.b64encode(f.read()).decode("ascii")
+                fname = f"cam_{cam}_{time.strftime('%Y%m%d_%H%M%S')}.png"
+                return _ok(
+                    {
+                        "facing": cam,
+                        "video_b64": b64_mp4,
+                        "filename": fname,
+                    },
+                    f"📸 {'Back' if cam == 'back' else 'Front'} Camera ফটো ক্যাপচার হয়েছে!",
+                )
+            finally:
+                try:
+                    if os.path.exists(tmp_mp4):
+                        os.remove(tmp_mp4)
+                except OSError:
+                    pass
+        except subprocess.TimeoutExpired:
+            return _err("ক্যামেরা স্ন্যাপশট টাইমআউট হয়েছে (ফোন স্ক্রিন/Wi-Fi চেক করুন)।")
+        except Exception as e:
+            return _err(e)
+
+    def save_camera_snapshot_png(self, data_url: str, filename: str = "") -> dict:
+        """Saves a base64 PNG snapshot extracted by the frontend canvas into screenshots/."""
+        try:
+            raw_url = (data_url or "").strip()
+            if "," in raw_url:
+                raw_url = raw_url.split(",", 1)[1]
+            img_bytes = base64.b64decode(raw_url)
+            if not img_bytes.startswith(b"\x89PNG"):
+                raise ADBError("অবৈধ PNG ইমেজ ডেটা।")
+            shots_dir = os.path.join(self._save_root(), "screenshots")
+            os.makedirs(shots_dir, exist_ok=True)
+            base_name = os.path.basename((filename or "").strip()) or f"cam_{time.strftime('%Y%m%d_%H%M%S')}.png"
+            base_name = re.sub(r"[^A-Za-z0-9._-]", "_", base_name)
+            if not base_name.lower().endswith(".png"):
+                base_name += ".png"
+            out_path = os.path.join(shots_dir, base_name)
+            with open(out_path, "wb") as f:
+                f.write(img_bytes)
+            return _ok({"path": out_path, "filename": base_name}, f"💾 ফটো সেভ হয়েছে: screenshots/{base_name}")
+        except Exception as e:
+            return _err(e)
+
+    def open_screenshots_folder(self) -> dict:
+        try:
+            shots_dir = os.path.join(self._save_root(), "screenshots")
+            os.makedirs(shots_dir, exist_ok=True)
+            if os.name == "nt":
+                os.startfile(shots_dir)
+            else:
+                subprocess.Popen(["xdg-open", shots_dir])
+            return _ok(shots_dir, f"📂 Screenshots ফোল্ডার ওপেন হয়েছে: {shots_dir}")
+        except Exception as e:
+            return _err(e)
+
     def start_screen_off_scrcpy(self, opts: Optional[dict] = None) -> dict:
         """Launches scrcpy in Screen-Off (-S) mode with configurable Resolution, FPS, Bitrate, Audio (including Total Silent Phone+PC), Codec & Optional Physical Touch Lock."""
         try:
@@ -3437,7 +3679,17 @@ class ADBWebAPI:
         except Exception as e:
             return _err(e)
 
+    def _on_closing(self) -> None:
+        """Runs BEFORE WebView2 is disposed so timers/pollers stop cleanly without ObjectDisposedException."""
+        self._closing = True
+        self._window = None
+        self._shutdown()
+
     def _shutdown(self) -> None:
+        self._closing = True
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
         if self._action_recorder:
             try:
                 self._action_recorder.stop()
@@ -3481,6 +3733,23 @@ def main():
         background_color="#070b14",
     )
     api._window = window
+
+    # Guard against late in-flight JS promise callbacks hitting a disposed WebView2 control on close
+    _orig_eval = window.evaluate_js
+
+    def _safe_evaluate_js(script, callback=None):
+        if api._closing:
+            return None
+        try:
+            return _orig_eval(script, callback)
+        except Exception as exc:
+            msg = str(exc)
+            if api._closing or "ObjectDisposedException" in msg or "disposed object" in msg.lower():
+                return None
+            raise
+
+    window.evaluate_js = _safe_evaluate_js
+    window.events.closing += api._on_closing
     window.events.closed += api._shutdown
     webview.start(debug=False)
 

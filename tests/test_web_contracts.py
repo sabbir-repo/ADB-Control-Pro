@@ -122,6 +122,102 @@ class TestWebAndRepoContracts(unittest.TestCase):
         self.assertIn("--no-audio-playback", aud_args)
         self.assertTrue(any(a.endswith(".opus") for a in aud_args))
 
+    def test_background_camera_snapshot_api_and_png_save(self):
+        import base64
+        import shutil
+        import tempfile
+
+        api = web_ui.ADBWebAPI()
+        # 1a. Android 11 (API 30) WITHOUT Companion installed returns helpful Companion v2.1.0 error
+        old_adb_no_comp = MagicMock()
+        old_adb_no_comp.serial = "SM_A125F_NO_COMP"
+        old_adb_no_comp.shell.side_effect = ["30", ""]
+        with patch.object(api, "_pinned_adb", return_value=old_adb_no_comp):
+            r_no_comp = api.capture_camera_snapshot("back")
+        self.assertFalse(r_no_comp["ok"])
+        self.assertIn("Companion v2.1.0", r_no_comp["error"])
+
+        # 1b. Android 11 (API 30, e.g. SM-A125F) WITH Companion installed uses CameraCaptureService + JPEG pull
+        tmp_dir_comp = tempfile.mkdtemp(prefix="adbpro_comp_cam_test_")
+        try:
+            old_adb_comp = MagicMock()
+            old_adb_comp.serial = "SM_A125F"
+            shell_cmds = []
+
+            def fake_comp_shell(cmd, **kw):
+                shell_cmds.append(cmd)
+                if "ro.build.version.sdk" in cmd:
+                    return "30"
+                if cmd.startswith("pm path "):
+                    return "package:/data/app/com.adbcontrol.companion/base.apk"
+                if "am start-foreground-service" in cmd:
+                    return "Starting service: Intent { cmp=com.adbcontrol.companion/.CameraCaptureService }"
+                if "echo DONE" in cmd:
+                    return "DONE"
+                return ""
+
+            def fake_comp_pull(remote, local):
+                with open(local, "wb") as f:
+                    f.write(b"\xff\xd8\xff\xe0" + b"\x11" * 1024 + b"\xff\xd9")
+
+            old_adb_comp.shell.side_effect = fake_comp_shell
+            old_adb_comp.pull.side_effect = fake_comp_pull
+
+            with patch.object(api, "_pinned_adb", return_value=old_adb_comp), patch.object(
+                api, "_save_root", return_value=tmp_dir_comp
+            ):
+                r_comp = api.capture_camera_snapshot("back")
+
+            self.assertTrue(r_comp["ok"], r_comp.get("error"))
+            self.assertEqual(r_comp["data"]["engine"], "companion_camera2")
+            self.assertEqual(r_comp["data"]["mime"], "image/jpeg")
+            self.assertTrue(r_comp["data"]["image_b64"])
+            self.assertTrue(os.path.exists(r_comp["data"]["saved_path"]))
+            self.assertTrue(any("pm grant com.adbcontrol.companion android.permission.CAMERA" in c for c in shell_cmds))
+            self.assertTrue(any("com.adbcontrol.companion/.CameraCaptureService" in c for c in shell_cmds))
+        finally:
+            shutil.rmtree(tmp_dir_comp, ignore_errors=True)
+
+        # 2. Android 14 (API 34) builds exact --video-source=camera --no-window --time-limit=2 command
+        new_adb = MagicMock()
+        new_adb.serial = "NEW_DEV"
+        new_adb.shell.return_value = "34"
+        seen_cmd = []
+
+        def fake_run(cmd, **kw):
+            seen_cmd.extend(cmd)
+            rec_idx = cmd.index("--record") + 1
+            with open(cmd[rec_idx], "wb") as f:
+                f.write(b"\x00\x00\x00\x18ftypmp42" + b"0" * 2048)
+            m = MagicMock()
+            m.returncode = 0
+            m.stdout = ""
+            m.stderr = ""
+            return m
+
+        with patch.object(api, "_pinned_adb", return_value=new_adb), patch(
+            "web_ui.subprocess.run", side_effect=fake_run
+        ):
+            r_ok = api.capture_camera_snapshot("front", "1280x720")
+        self.assertTrue(r_ok["ok"])
+        self.assertIn("--video-source=camera", seen_cmd)
+        self.assertIn("--camera-facing=front", seen_cmd)
+        self.assertIn("--no-window", seen_cmd)
+        self.assertIn("--time-limit=2", seen_cmd)
+        self.assertTrue(r_ok["data"]["video_b64"])
+
+        # 3. save_camera_snapshot_png writes valid PNG cleanly
+        tmp_dir = tempfile.mkdtemp(prefix="adbpro_cam_test_")
+        try:
+            png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+            data_url = "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+            with patch.object(api, "_save_root", return_value=tmp_dir):
+                saved = api.save_camera_snapshot_png(data_url, "cam_front_test.png")
+            self.assertTrue(saved["ok"])
+            self.assertTrue(os.path.exists(saved["data"]["path"]))
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

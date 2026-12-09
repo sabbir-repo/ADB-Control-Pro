@@ -861,8 +861,100 @@ class ADB:
     def package_info(self, package: str) -> str:
         return self.shell(f"dumpsys package {shlex.quote(package)}", check=False)
 
+    @staticmethod
+    def _validate_package_name(package: str) -> str:
+        import re as _re
+
+        pkg = (package or "").strip()
+        if not pkg or not _re.match(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$", pkg):
+            raise ADBError(f"অবৈধ প্যাকেজ নাম: '{pkg}'")
+        return pkg
+
     def clear_data(self, package: str) -> str:
-        return self.shell(f"pm clear {shlex.quote(package)}", check=False)
+        pkg = self._validate_package_name(package)
+        out = self.shell(f"pm clear {shlex.quote(pkg)}", check=False, timeout=15).strip()
+        if "success" not in out.lower():
+            raise ADBError(f"Clear Data ব্যর্থ হয়েছে ({pkg}): {out or 'Unknown error'}")
+        return out
+
+    def clear_app_cache(self, package: str) -> dict:
+        """
+        Clears ONLY cache files for a specific app (preserves logins, databases & settings):
+          - Root devices: clears internal cache, code_cache & external Android/data cache + reports freed size.
+          - Non-Root Android 13+: uses native `pm clear --cache-only <pkg>`.
+          - Older Non-Root fallback: clears external `/sdcard/Android/data/<pkg>/cache`.
+        """
+        pkg = self._validate_package_name(package)
+        q_pkg = shlex.quote(pkg)
+
+        def _fmt_kb(kb: int) -> str:
+            if kb >= 1024:
+                return f"{kb / 1024.0:.2f} MB"
+            return f"{kb} KB"
+
+        if self.has_root():
+            script = (
+                f"D1=/data/user/0/{pkg}/cache; D2=/data/user/0/{pkg}/code_cache; D3=/sdcard/Android/data/{pkg}/cache; "
+                "BEFORE=0; for d in \"$D1\" \"$D2\" \"$D3\"; do "
+                "  if [ -d \"$d\" ]; then s=$(du -sk \"$d\" 2>/dev/null | awk '{print $1}'); BEFORE=$((BEFORE + ${s:-0})); fi; "
+                "done; "
+                "for d in \"$D1\" \"$D2\" \"$D3\"; do "
+                "  if [ -d \"$d\" ]; then find \"$d\" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || rm -rf \"$d\"/* \"$d\"/.[!.]* 2>/dev/null; fi; "
+                "done; "
+                "AFTER=0; for d in \"$D1\" \"$D2\" \"$D3\"; do "
+                "  if [ -d \"$d\" ]; then s=$(du -sk \"$d\" 2>/dev/null | awk '{print $1}'); AFTER=$((AFTER + ${s:-0})); fi; "
+                "done; "
+                "echo \"__CACHE_OK__:$BEFORE:$AFTER\""
+            )
+            out = self.shell("su -c " + shlex.quote(script), check=False, timeout=20).strip()
+            freed_kb = 0
+            for ln in out.splitlines():
+                if ln.startswith("__CACHE_OK__:"):
+                    parts = ln.split(":")
+                    if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+                        freed_kb = max(0, int(parts[1]) - int(parts[2]))
+            return {
+                "package": pkg,
+                "mode": "root",
+                "freed_kb": freed_kb,
+                "freed_human": _fmt_kb(freed_kb),
+                "detail": f"Internal + External cache cleared ({_fmt_kb(freed_kb)} freed)",
+            }
+
+        # Non-Root Tier 1: Android 13/14+ native `--cache-only`
+        out_pm = self.shell(f"pm clear --cache-only {q_pkg}", check=False, timeout=15).strip()
+        if "success" in out_pm.lower():
+            return {
+                "package": pkg,
+                "mode": "pm_cache_only",
+                "freed_kb": 0,
+                "freed_human": "",
+                "detail": out_pm,
+            }
+
+        # Non-Root Tier 2: External cache (+ debuggable run-as)
+        ext_cmd = (
+            f"D=/sdcard/Android/data/{pkg}/cache; "
+            "BEFORE=0; if [ -d \"$D\" ]; then BEFORE=$(du -sk \"$D\" 2>/dev/null | awk '{print $1}'); "
+            "find \"$D\" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || rm -rf \"$D\"/* 2>/dev/null; fi; "
+            f"run-as {q_pkg} sh -c 'rm -rf cache/* code_cache/*' 2>/dev/null || true; "
+            "AFTER=0; if [ -d \"$D\" ]; then AFTER=$(du -sk \"$D\" 2>/dev/null | awk '{print $1}'); fi; "
+            "echo \"__EXT_OK__:${BEFORE:-0}:${AFTER:-0}\""
+        )
+        out_ext = self.shell(ext_cmd, check=False, timeout=15).strip()
+        freed_kb = 0
+        for ln in out_ext.splitlines():
+            if ln.startswith("__EXT_OK__:"):
+                parts = ln.split(":")
+                if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+                    freed_kb = max(0, int(parts[1]) - int(parts[2]))
+        return {
+            "package": pkg,
+            "mode": "external_only",
+            "freed_kb": freed_kb,
+            "freed_human": _fmt_kb(freed_kb),
+            "detail": f"External cache cleared ({_fmt_kb(freed_kb)} freed; Android 13+ বা Root থাকলে Internal cache-ও ক্লিয়ার হয়)",
+        }
 
     def force_stop(self, package: str) -> str:
         return self.shell(f"am force-stop {shlex.quote(package)}", check=False)
@@ -2587,12 +2679,12 @@ class ADB:
         pkg = (package_name or "").strip()
         if not pkg:
             raise ADBError("অ্যাপের প্যাকেজ নাম দিন।")
-        out = self.shell(f"pm list packages -U {shlex.quote(pkg)}", check=False, timeout=8)
+        out = self.shell(f"pm list packages -U {shlex.quote(pkg)}", check=False, timeout=15)
         for line in (out or "").splitlines():
             m = _re.match(r"package:(\S+)\s+uid:(\d+)", line.strip())
             if m and m.group(1) == pkg:
                 return int(m.group(2))
-        dump = self.shell(f"dumpsys package {shlex.quote(pkg)}", check=False, timeout=10)
+        dump = self.shell(f"dumpsys package {shlex.quote(pkg)}", check=False, timeout=15)
         m2 = _re.search(r"\b(?:userId|appId)=(\d+)", dump or "")
         if m2:
             return int(m2.group(1))
@@ -2762,6 +2854,146 @@ class ADB:
         )
         self.root_shell(script, check=False, timeout=10)
         return "System Dev CA overlay unmounted & removed"
+
+    # -------- Per-App Internet Firewall (Root iptables + Non-Root netpolicy) --------
+    PROTECTED_FIREWALL_PACKAGES = frozenset(
+        {
+            "android",
+            "com.android.shell",
+            "com.android.systemui",
+            "com.android.phone",
+            "com.adbcontrol.companion",
+        }
+    )
+
+    def _uid_to_packages_map(self) -> Dict[int, List[str]]:
+        import re as _re
+
+        out = self.shell("pm list packages -U", check=False, timeout=20)
+        mapping: Dict[int, List[str]] = {}
+        for line in (out or "").splitlines():
+            m = _re.match(r"package:(\S+)\s+uid:(\d+)", line.strip())
+            if m:
+                pkg, uid = m.group(1), int(m.group(2))
+                mapping.setdefault(uid, []).append(pkg)
+        return mapping
+
+    def list_blocked_internet_apps(self) -> dict:
+        """Lists all apps currently blocked by the Per-App Firewall (Root ADBPRO_FW or Non-Root netpolicy)."""
+        import re as _re
+
+        uids: set[int] = set()
+        if self.has_root():
+            mode = "root"
+            raw = self.shell(
+                "su -c " + shlex.quote("iptables -w 3 -S ADBPRO_FW 2>/dev/null; ip6tables -w 3 -S ADBPRO_FW 2>/dev/null; true"),
+                check=False,
+                timeout=18,
+            )
+            for m in _re.finditer(r"--uid-owner\s+(\d+)", raw or ""):
+                uids.add(int(m.group(1)))
+        else:
+            mode = "non_root"
+            raw = self.shell("cmd netpolicy list restrict-background-blacklist", check=False, timeout=12)
+            for m in _re.finditer(r"\b(\d{4,6})\b", raw or ""):
+                uids.add(int(m.group(1)))
+
+        uid_map = self._uid_to_packages_map() if uids else {}
+        pkgs: List[str] = []
+        for u in sorted(uids):
+            pkgs.extend(uid_map.get(u, []))
+        return {
+            "mode": mode,
+            "uids": sorted(uids),
+            "packages": sorted(set(pkgs)),
+        }
+
+    def set_app_internet_blocked(self, package_name: str, block: bool = True) -> dict:
+        """
+        Blocks or unblocks internet access for a specific app.
+        - Root devices: Single-call kernel IPv4 + IPv6 `iptables -w 3` REJECT via isolated `ADBPRO_FW` chain
+          (blocks 100% Wi-Fi, Mobile Data, Foreground & Background without VPN).
+        - Non-Root devices: Android native `cmd netpolicy` background/metered data restriction.
+        """
+        import re as _re
+
+        pkg = (package_name or "").strip()
+        if not pkg:
+            raise ADBError("ইন্টারনেট ব্লক/আনব্লক করার জন্য একটি অ্যাপ সিলেক্ট করুন।")
+        uid = self.get_app_uid(pkg)
+        if block and (uid <= 2000 or pkg in self.PROTECTED_FIREWALL_PACKAGES):
+            raise ADBError(f"নিরাপত্তার কারণে কোর সিস্টেম/ADB প্যাকেজ '{pkg}' (UID {uid}) ব্লক করা যাবে না।")
+
+        if self.has_root():
+            mode = "root"
+            if block:
+                script = (
+                    "(iptables -w 3 -N ADBPRO_FW 2>/dev/null || true); "
+                    "(iptables -w 3 -C ADBPRO_FW -d 127.0.0.0/8 -j RETURN 2>/dev/null || iptables -w 3 -I ADBPRO_FW 1 -d 127.0.0.0/8 -j RETURN); "
+                    "(iptables -w 3 -C OUTPUT -j ADBPRO_FW 2>/dev/null || iptables -w 3 -I OUTPUT 1 -j ADBPRO_FW); "
+                    f"(iptables -w 3 -C ADBPRO_FW -m owner --uid-owner {uid} -j REJECT 2>/dev/null || iptables -w 3 -A ADBPRO_FW -m owner --uid-owner {uid} -j REJECT); "
+                    "(ip6tables -w 3 -N ADBPRO_FW 2>/dev/null || true) 2>/dev/null; "
+                    "(ip6tables -w 3 -C ADBPRO_FW -d ::1/128 -j RETURN 2>/dev/null || ip6tables -w 3 -I ADBPRO_FW 1 -d ::1/128 -j RETURN) 2>/dev/null || true; "
+                    "(ip6tables -w 3 -C OUTPUT -j ADBPRO_FW 2>/dev/null || ip6tables -w 3 -I OUTPUT 1 -j ADBPRO_FW) 2>/dev/null || true; "
+                    f"(ip6tables -w 3 -C ADBPRO_FW -m owner --uid-owner {uid} -j REJECT 2>/dev/null || ip6tables -w 3 -A ADBPRO_FW -m owner --uid-owner {uid} -j REJECT) 2>/dev/null || true; "
+                    "echo __FW_OK__; "
+                    "iptables -w 3 -S ADBPRO_FW 2>/dev/null; ip6tables -w 3 -S ADBPRO_FW 2>/dev/null; true"
+                )
+            else:
+                script = (
+                    f"while iptables -w 3 -D ADBPRO_FW -m owner --uid-owner {uid} -j REJECT 2>/dev/null; do :; done; "
+                    f"while ip6tables -w 3 -D ADBPRO_FW -m owner --uid-owner {uid} -j REJECT 2>/dev/null; do :; done; "
+                    "echo __FW_OK__; "
+                    "iptables -w 3 -S ADBPRO_FW 2>/dev/null; ip6tables -w 3 -S ADBPRO_FW 2>/dev/null; true"
+                )
+            out = self.root_shell(script, check=True, timeout=20)
+            if "__FW_OK__" not in (out or ""):
+                raise ADBError(f"ফায়ারওয়াল রুল অ্যাপ্লাই হয়নি: {out}")
+            list_part = out.split("__FW_OK__", 1)[1] if "__FW_OK__" in out else ""
+            uids_set = {int(m.group(1)) for m in _re.finditer(r"--uid-owner\s+(\d+)", list_part)}
+            uid_map = self._uid_to_packages_map() if uids_set else {}
+            pkgs: List[str] = []
+            for u in sorted(uids_set):
+                pkgs.extend(uid_map.get(u, []))
+            return {
+                "package": pkg,
+                "uid": uid,
+                "blocked": bool(block),
+                "mode": mode,
+                "uids": sorted(uids_set),
+                "packages": sorted(set(pkgs)),
+            }
+
+        mode = "non_root"
+        sub = "add" if block else "remove"
+        self.shell(f"cmd netpolicy {sub} restrict-background-blacklist {uid}", check=True, timeout=12)
+        state_after = self.list_blocked_internet_apps()
+        return {
+            "package": pkg,
+            "uid": uid,
+            "blocked": bool(block),
+            "mode": mode,
+            "uids": state_after["uids"],
+            "packages": state_after["packages"],
+        }
+
+    def clear_all_internet_blocks(self) -> dict:
+        """Removes all Per-App Firewall rules cleanly (both IPv4 & IPv6 on Root, or netpolicy on Non-Root)."""
+        if self.has_root():
+            script = (
+                "while iptables -w 3 -D OUTPUT -j ADBPRO_FW 2>/dev/null; do :; done; "
+                "iptables -w 3 -F ADBPRO_FW 2>/dev/null; iptables -w 3 -X ADBPRO_FW 2>/dev/null; "
+                "while ip6tables -w 3 -D OUTPUT -j ADBPRO_FW 2>/dev/null; do :; done; "
+                "ip6tables -w 3 -F ADBPRO_FW 2>/dev/null; ip6tables -w 3 -X ADBPRO_FW 2>/dev/null; "
+                "true"
+            )
+            self.shell("su -c " + shlex.quote(script), check=False, timeout=20)
+            return {"mode": "root", "uids": [], "packages": []}
+
+        cur = self.list_blocked_internet_apps()
+        for uid in cur.get("uids", []):
+            self.shell(f"cmd netpolicy remove restrict-background-blacklist {uid}", check=False, timeout=6)
+        return {"mode": "non_root", "uids": [], "packages": []}
 
 
 class ADBTerminalTool:

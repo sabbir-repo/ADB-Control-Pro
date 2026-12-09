@@ -102,8 +102,10 @@ function toast(msg, isErr = false) {
 }
 
 async function callApi(fnName, args = [], label = "", showToast = true, logErrors = true) {
+  if (state._unloading) return null;
   try {
     const res = await api()[fnName](...args);
+    if (state._unloading) return null;
     if (!res || !res.ok) {
       const err = (res && res.error) || "Unknown error";
       if (logErrors) logConsole(`❌ ${label || fnName}`, err, true);
@@ -226,6 +228,8 @@ function _formatDeviceOption(d) {
 function clearDeviceScopedUI() {
   // Apps tab
   state.apps = [];
+  if (state.blockedNetSet) state.blockedNetSet.clear();
+  if (typeof _syncFirewallBadgeUI === "function") _syncFirewallBadgeUI();
   const appsTbody = document.getElementById("apps-tbody");
   if (appsTbody) appsTbody.innerHTML = "";
   const appsCount = document.getElementById("apps-count");
@@ -459,20 +463,72 @@ async function pushClipboard() {
   }
 }
 
-/* ─── Apps Tab (Launcher, User, System Bloatware & Freezer) ─── */
+/* ─── Apps Tab (Launcher, User, System Bloatware, Freezer & Internet Firewall) ─── */
+state.blockedNetSet = new Set();
+state.firewallMode = "";
+
+function _syncFirewallBadgeUI() {
+  const n = state.blockedNetSet ? state.blockedNetSet.size : 0;
+  const badge = document.getElementById("apps-fw-badge");
+  const btn = document.getElementById("btn-unblock-all-net");
+  if (badge) {
+    if (n > 0) {
+      const mTag = state.firewallMode === "root" ? "👑" : "📱";
+      badge.textContent = `${mTag} 🚫 ${n} Net Blocked`;
+      badge.style.display = "inline-flex";
+    } else {
+      badge.style.display = "none";
+    }
+  }
+  if (btn) btn.style.display = n > 0 ? "inline-flex" : "none";
+}
+
+async function refreshBlockedInternetApps() {
+  const fw = await callApi("list_blocked_internet_apps", [], "", false, false);
+  if (fw) {
+    state.firewallMode = fw.mode || "";
+    state.blockedNetSet = new Set(fw.packages || []);
+    _syncFirewallBadgeUI();
+  }
+}
+
 async function loadApps() {
   const mode = document.getElementById("app-mode")?.value || "launcher";
-  const data = await callApi("list_launcher_apps", [mode], `Load Apps (${mode})`);
+  const fetchMode = mode === "net_blocked" ? "launcher" : mode;
+  const [data] = await Promise.all([
+    callApi("list_launcher_apps", [fetchMode], `Load Apps (${mode})`),
+    refreshBlockedInternetApps(),
+  ]);
   if (!data) return;
   state.apps = data;
   renderApps();
 }
+
 function renderApps() {
+  const mode = document.getElementById("app-mode")?.value || "launcher";
   const q = (document.getElementById("app-filter").value || "").toLowerCase();
   const tbody = document.getElementById("apps-tbody");
-  const filtered = state.apps.filter((a) => !q || a.name.toLowerCase().includes(q) || a.package.toLowerCase().includes(q));
+  const blocked = state.blockedNetSet || new Set();
+  let baseList = state.apps;
+  if (mode === "net_blocked") {
+    const known = new Set(state.apps.map((a) => a.package));
+    const extras = Array.from(blocked)
+      .filter((pkg) => !known.has(pkg))
+      .map((pkg) => ({ name: pkg.split(".").pop() || pkg, package: pkg, disabled: false, is_system: false }));
+    baseList = state.apps.concat(extras);
+  }
+  const filtered = baseList.filter((a) => {
+    if (mode === "net_blocked" && !blocked.has(a.package)) return false;
+    return !q || a.name.toLowerCase().includes(q) || a.package.toLowerCase().includes(q);
+  });
   state._appsFiltered = filtered;
   document.getElementById("apps-count").textContent = `${filtered.length} apps`;
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="3" class="muted" style="text-align:center;padding:14px;">${
+      mode === "net_blocked" ? "কোনো অ্যাপের ইন্টারনেট বর্তমানে ব্লক করা নেই।" : "কোনো অ্যাপ পাওয়া যায়নি।"
+    }</td></tr>`;
+    return;
+  }
   tbody.innerHTML = filtered
     .map((a, i) => {
       const statusBadge = a.disabled
@@ -480,9 +536,38 @@ function renderApps() {
         : a.is_system
           ? `<span class="badge badge-warn">System</span>`
           : `<span class="badge">Active</span>`;
-      return `<tr onclick="selectAppIdx(${i}, this)"><td><strong>${esc(a.name)}</strong></td><td class="mono muted">${esc(a.package)}</td><td>${statusBadge}</td></tr>`;
+      const fwBadge = blocked.has(a.package)
+        ? ` <span class="badge badge-danger">🚫 Net Blocked</span>`
+        : "";
+      return `<tr onclick="selectAppIdx(${i}, this)"><td><strong>${esc(a.name)}</strong></td><td class="mono muted">${esc(a.package)}</td><td>${statusBadge}${fwBadge}</td></tr>`;
     })
     .join("");
+}
+
+async function setAppInternetBlock(block) {
+  const pkg = document.getElementById("sel-pkg").value.trim();
+  if (!pkg) return toast("প্রথমে একটি অ্যাপ সিলেক্ট করুন।", true);
+  const res = await callApi(
+    "set_app_internet_blocked",
+    [pkg, !!block],
+    block ? `Block Net: ${pkg}` : `Unblock Net: ${pkg}`
+  );
+  if (res) {
+    state.firewallMode = res.mode || "";
+    state.blockedNetSet = new Set(res.packages || []);
+    _syncFirewallBadgeUI();
+    renderApps();
+  }
+}
+
+async function clearAllNetBlocks() {
+  if (!confirm("ব্লক করা সব অ্যাপের ইন্টারনেট আবার চালু করবেন?")) return;
+  const res = await callApi("clear_all_internet_blocks", [], "Unblock All Net");
+  if (res) {
+    state.blockedNetSet = new Set();
+    _syncFirewallBadgeUI();
+    renderApps();
+  }
 }
 async function freezeApp(freeze) {
   const pkg = document.getElementById("sel-pkg").value.trim();
@@ -503,7 +588,14 @@ async function appAction(kind) {
   const pkg = document.getElementById("sel-pkg").value.trim();
   if (!pkg) return toast("প্রথমে একটি অ্যাপ সিলেক্ট করুন।", true);
   if (kind === "uninstall" && !confirm(`'${pkg}' আনইনস্টল করবেন?`)) return;
-  const map = { launch: "launch_app", stop: "force_stop", clear: "clear_data", uninstall: "uninstall_app" };
+  if (kind === "clear" && !confirm(`সতর্কতা: '${pkg}'-এর সব ডেটা ও লগইন মুছে যাবে!\nশুধু ক্যাশ মুছতে চাইলে '🧽 Clear Cache' ব্যবহার করুন।\n\nআপনি কি নিশ্চিতভাবে Clear Data করতে চান?`)) return;
+  const map = {
+    launch: "launch_app",
+    stop: "force_stop",
+    clear_cache: "clear_app_cache",
+    clear: "clear_data",
+    uninstall: "uninstall_app",
+  };
   await callApi(map[kind], [pkg], `${kind}: ${pkg}`);
 }
 async function permAction(mode) {
@@ -1770,6 +1862,8 @@ async function explorerPreview() {
   const data = await callApi("preview_remote_image", [state.explorerSelected.path, 15, _isExplorerRoot()], "Image Preview", false);
   if (!data || !data.data_url) return;
   document.getElementById("shot-title").textContent = `🖼️ ${data.filename}${data.size ? ` (${data.size})` : ""}`;
+  const camTools = document.getElementById("shot-cam-tools");
+  if (camTools) camTools.style.display = "none";
   document.getElementById("shot-img").src = data.data_url;
   document.getElementById("shot-modal").classList.add("open");
 }
@@ -1850,6 +1944,8 @@ async function takeScreenshot() {
   const data = await callApi("take_screenshot", [], "Screenshot");
   if (!data || !data.data_url) return;
   document.getElementById("shot-title").textContent = `📸 ${data.filename}`;
+  const camTools = document.getElementById("shot-cam-tools");
+  if (camTools) camTools.style.display = "none";
   document.getElementById("shot-img").src = data.data_url;
   document.getElementById("shot-modal").classList.add("open");
 }
@@ -2424,6 +2520,188 @@ async function scrcpyRecordLong() { await callApi("scrcpy_record_long", [false, 
 async function scrcpyRecordPhoneAudio() { await callApi("scrcpy_record_phone_audio", [true, _getRecAudioSrc()], "Record Phone Audio"); }
 async function scrcpyRecordMic() { await callApi("scrcpy_record_mic", [], "Record Phone Mic"); }
 async function openRecordingsFolder() { await callApi("open_recordings_folder", [], "Open Recordings"); }
+async function openScreenshotsFolder() { await callApi("open_screenshots_folder", [], "Open Screenshots"); }
+
+/* ─── Background Camera Photo Snapshot (Back / Front, Android 12+) ─── */
+state.camSnap = { facing: "back", filename: "", rawCanvas: null, angle: 0, dataUrl: "" };
+
+function _renderRotatedCameraCanvas() {
+  const src = state.camSnap.rawCanvas;
+  if (!src) return "";
+  const deg = ((state.camSnap.angle % 360) + 360) % 360;
+  const swap = deg === 90 || deg === 270;
+  const out = document.createElement("canvas");
+  out.width = swap ? src.height : src.width;
+  out.height = swap ? src.width : src.height;
+  const ctx = out.getContext("2d");
+  ctx.translate(out.width / 2, out.height / 2);
+  ctx.rotate((deg * Math.PI) / 180);
+  ctx.drawImage(src, -src.width / 2, -src.height / 2);
+  const url = out.toDataURL("image/png");
+  state.camSnap.dataUrl = url;
+  const img = document.getElementById("shot-img");
+  if (img) img.src = url;
+  return url;
+}
+
+function _extractFrameFromMp4Base64(b64) {
+  return new Promise((resolve, reject) => {
+    try {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blobUrl = URL.createObjectURL(new Blob([bytes], { type: "video/mp4" }));
+      const vid = document.createElement("video");
+      vid.muted = true;
+      vid.playsInline = true;
+      vid.preload = "auto";
+      vid.src = blobUrl;
+
+      let done = false;
+      const cleanup = () => {
+        URL.revokeObjectURL(blobUrl);
+        vid.src = "";
+      };
+      const timer = setTimeout(() => {
+        if (!done) {
+          done = true;
+          cleanup();
+          reject(new Error("ভিডিও ফ্রেম ডিকোড টাইমআউট হয়েছে।"));
+        }
+      }, 8000);
+
+      const grab = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        const w = vid.videoWidth || 1280;
+        const h = vid.videoHeight || 720;
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        c.getContext("2d").drawImage(vid, 0, 0, w, h);
+        cleanup();
+        resolve(c);
+      };
+
+      vid.onloadeddata = () => {
+        const dur = Number.isFinite(vid.duration) ? vid.duration : 0;
+        if (dur > 0.35) {
+          vid.onseeked = grab;
+          try {
+            vid.currentTime = Math.max(0.1, dur - 0.15);
+          } catch (_) {
+            grab();
+          }
+        } else {
+          grab();
+        }
+      };
+      vid.onerror = () => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          cleanup();
+          reject(new Error("ক্যামেরা ভিডিও ফ্রেম ডিকোড করা যায়নি।"));
+        }
+      };
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+function _loadImageToCanvas(dataUrl) {
+  return new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => {
+      const c = document.createElement("canvas");
+      c.width = im.naturalWidth || 1280;
+      c.height = im.naturalHeight || 720;
+      c.getContext("2d").drawImage(im, 0, 0);
+      resolve(c);
+    };
+    im.onerror = () => reject(new Error("ক্যামেরা ইমেজ লোড করা যায়নি।"));
+    im.src = dataUrl;
+  });
+}
+
+async function captureCameraPhoto(facing = "back") {
+  const btnId = facing === "front" ? "btn-cam-snap-front" : "btn-cam-snap-back";
+  const btn = document.getElementById(btnId);
+  const origTxt = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Capturing...";
+  }
+  toast(`📸 ${facing === "front" ? "Front" : "Back"} ক্যামেরা থেকে ব্যাকগ্রাউন্ডে ছবি তোলা হচ্ছে (~2s)...`);
+  try {
+    const res = await callApi("capture_camera_snapshot", [facing, "1280x720"], `Camera Photo (${facing})`, false);
+    if (!res) return;
+
+    let rawCanvas = null;
+    let initAngle = 0;
+    let alreadySaved = false;
+
+    if (res.image_b64) {
+      // Android 8-11 Companion Camera2 crisp JPEG (already saved to screenshots/ & oriented!)
+      const mime = res.mime || "image/jpeg";
+      const srcUrl = `data:${mime};base64,${res.image_b64}`;
+      rawCanvas = await _loadImageToCanvas(srcUrl);
+      initAngle = 0;
+      alreadySaved = !!res.saved_path;
+    } else if (res.video_b64) {
+      // Android 12+ scrcpy MP4 frame extraction
+      rawCanvas = await _extractFrameFromMp4Base64(res.video_b64);
+      initAngle = facing === "front" ? 270 : 90;
+    } else {
+      return;
+    }
+
+    state.camSnap = {
+      facing,
+      filename: res.filename || `cam_${facing}.png`,
+      rawCanvas,
+      angle: initAngle,
+      dataUrl: "",
+    };
+    const dataUrl = _renderRotatedCameraCanvas();
+    const titleEl = document.getElementById("shot-title");
+    if (titleEl) titleEl.textContent = `📸 ${facing === "front" ? "Front" : "Back"} Camera Photo — ${state.camSnap.filename}`;
+    const camTools = document.getElementById("shot-cam-tools");
+    if (camTools) camTools.style.display = "flex";
+    const modal = document.getElementById("shot-modal");
+    if (modal) modal.classList.add("open");
+    if (alreadySaved) {
+      toast(`📸 ফটো সেভ হয়েছে: screenshots/${state.camSnap.filename}`);
+    } else {
+      await callApi("save_camera_snapshot_png", [dataUrl, state.camSnap.filename], "Save Camera Photo");
+    }
+  } catch (e) {
+    toast(e.message || String(e), true);
+    logConsole("❌ Camera Photo", e.message || String(e), true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origTxt;
+    }
+  }
+}
+
+function rotateCameraPhoto() {
+  if (!state.camSnap.rawCanvas) return;
+  state.camSnap.angle = (state.camSnap.angle + 90) % 360;
+  _renderRotatedCameraCanvas();
+}
+
+async function saveCurrentCameraPhoto() {
+  if (!state.camSnap.dataUrl) return;
+  await callApi("save_camera_snapshot_png", [state.camSnap.dataUrl, state.camSnap.filename], "Save Camera Photo");
+}
+
+async function retakeCameraPhoto() {
+  await captureCameraPhoto(state.camSnap.facing || "back");
+}
 async function scrcpySessions() { await callApi("scrcpy_sessions", [], "scrcpy Sessions"); }
 async function checkScrcpy() { await callApi("check_scrcpy", [], "Check scrcpy"); }
 
@@ -3055,6 +3333,32 @@ async function cancelToolInstall() {
 async function addToolsToPath() {
   await callApi("add_tools_to_user_path", [], "Add Tools to PATH");
 }
+
+/* ─── Graceful Shutdown (Stop All Polling Timers Before WebView2 Disposes) ─── */
+function stopAllFrontendTimers() {
+  state._unloading = true;
+  const timerKeys = [
+    "telemetryTimer",
+    "wdTimer",
+    "netcapPollTimer",
+    "xferTimer",
+    "recPollTimer",
+    "autoSyncTimer",
+    "livePerfTimer",
+    "qrTimer",
+    "logcatTimer",
+    "batGraphTimer",
+    "toolInstallTimer",
+  ];
+  for (const k of timerKeys) {
+    if (state[k]) {
+      clearInterval(state[k]);
+      state[k] = null;
+    }
+  }
+}
+window.addEventListener("beforeunload", stopAllFrontendTimers);
+window.addEventListener("pagehide", stopAllFrontendTimers);
 
 /* ─── Startup Bootstrap ─── */
 window.addEventListener("pywebviewready", async () => {

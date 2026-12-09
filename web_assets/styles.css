@@ -669,6 +669,10 @@ input[type="range"] {
   background: rgba(56, 189, 248, 0.18);
   color: #38bdf8;
 }
+.badge-danger {
+  background: rgba(239, 68, 68, 0.22);
+  color: #f87171;
+}
 
 /* Sidebar Pinned Settings Button & Settings Hub */
 .sidebar-footer-nav {

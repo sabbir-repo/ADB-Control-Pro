@@ -102,6 +102,84 @@ class TestADBCore(unittest.TestCase):
         self.assertTrue(any("ADBPRO_QUIC" in c for c in seen_cmds))
         self.assertTrue(any("-X ADBPRO_CAP" in c for c in seen_cmds))
 
+    def test_per_app_firewall_root_nonroot_and_safety_guard(self):
+        adb = ADB(serial="TEST")
+        # Core ADB / Companion package must be protected from accidental lockout
+        with patch.object(adb, "get_app_uid", return_value=2000):
+            with self.assertRaises(ADBError):
+                adb.set_app_internet_blocked("com.android.shell", True)
+        with patch.object(adb, "get_app_uid", return_value=10500):
+            with self.assertRaises(ADBError):
+                adb.set_app_internet_blocked("com.adbcontrol.companion", True)
+
+        # Root mode applies isolated ADBPRO_FW iptables + ip6tables rules
+        root_cmds = []
+
+        def fake_root_shell(cmd, **kw):
+            root_cmds.append(cmd)
+            return "__FW_OK__\n-A ADBPRO_FW -m owner --uid-owner 10245 -j REJECT\n"
+
+        with patch.object(adb, "has_root", return_value=True), patch.object(
+            adb, "get_app_uid", return_value=10245
+        ), patch.object(adb, "root_shell", side_effect=fake_root_shell), patch.object(
+            adb, "shell", return_value="package:com.demo.net uid:10245\n"
+        ):
+            res = adb.set_app_internet_blocked("com.demo.net", True)
+        self.assertEqual(res["mode"], "root")
+        self.assertIn("com.demo.net", res["packages"])
+        self.assertTrue(any("ADBPRO_FW" in c and "--uid-owner 10245" in c for c in root_cmds))
+
+        # Non-Root mode falls back cleanly to Android cmd netpolicy
+        shell_cmds = []
+
+        def fake_shell(cmd, **kw):
+            shell_cmds.append(cmd)
+            if "list restrict-background-blacklist" in cmd:
+                return "Restrict background blacklisted UIDs: 10300\n"
+            if "pm list packages -U" in cmd:
+                return "package:com.demo.bg uid:10300\n"
+            return ""
+
+        with patch.object(adb, "has_root", return_value=False), patch.object(
+            adb, "get_app_uid", return_value=10300
+        ), patch.object(adb, "shell", side_effect=fake_shell):
+            res_nr = adb.set_app_internet_blocked("com.demo.bg", True)
+        self.assertEqual(res_nr["mode"], "non_root")
+        self.assertIn("com.demo.bg", res_nr["packages"])
+        self.assertTrue(any("cmd netpolicy add restrict-background-blacklist 10300" in c for c in shell_cmds))
+
+    def test_clear_app_cache_and_clear_data(self):
+        adb = ADB(serial="TEST")
+        # Path-traversal / malformed package rejected
+        for bad_pkg in ("", "../etc", "com.bad;rm -rf /", "singleword"):
+            with self.assertRaises(ADBError):
+                adb.clear_app_cache(bad_pkg)
+            with self.assertRaises(ADBError):
+                adb.clear_data(bad_pkg)
+
+        # Root clear_app_cache reports freed space
+        with patch.object(adb, "has_root", return_value=True), patch.object(
+            adb, "shell", return_value="__CACHE_OK__:4096:1024\n"
+        ):
+            r_root = adb.clear_app_cache("com.demo.app")
+        self.assertEqual(r_root["mode"], "root")
+        self.assertEqual(r_root["freed_kb"], 3072)
+        self.assertEqual(r_root["freed_human"], "3.00 MB")
+
+        # Non-Root Android 13+ native pm clear --cache-only
+        with patch.object(adb, "has_root", return_value=False), patch.object(
+            adb, "shell", return_value="Success\n"
+        ):
+            r_pm = adb.clear_app_cache("com.demo.app")
+        self.assertEqual(r_pm["mode"], "pm_cache_only")
+
+        # clear_data verifies Success output
+        with patch.object(adb, "shell", return_value="Success"):
+            self.assertEqual(adb.clear_data("com.demo.app"), "Success")
+        with patch.object(adb, "shell", return_value="Failed"):
+            with self.assertRaises(ADBError):
+                adb.clear_data("com.demo.app")
+
 
 if __name__ == "__main__":
     unittest.main()
